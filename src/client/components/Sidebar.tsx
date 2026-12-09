@@ -201,6 +201,7 @@ export default function Sidebar({
                 <span style={{ flex: 1 }}>{folder.name}</span>
                 {folder.unread_messages > 0 && (
                   <span
+                    title={`${folder.unread_messages} unread`}
                     style={{
                       fontSize: 11,
                       fontFamily: 'var(--font-mono)',

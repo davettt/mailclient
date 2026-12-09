@@ -320,20 +320,20 @@ export default function App() {
     }
   };
 
-  const loadMessages = async (folderId: string, p: number) => {
-    setLoadingMessages(true);
+  const loadMessages = async (folderId: string, p: number, silent = false) => {
+    if (!silent) setLoadingMessages(true);
     try {
       const data = await api.messages.listByFolder(folderId, p);
       setMessages(data.messages);
       setTotalMessages(data.total);
       setPage(data.page);
       setPages(data.pages);
-      setLoadingMessages(false);
+      if (!silent) setLoadingMessages(false);
       return data;
     } catch {
       notify('Failed to load messages', 'error');
     }
-    setLoadingMessages(false);
+    if (!silent) setLoadingMessages(false);
     return null;
   };
 
@@ -381,8 +381,8 @@ export default function App() {
     setLoadingMessages(false);
   };
 
-  const loadUnifiedPage = async (p: number) => {
-    setLoadingMessages(true);
+  const loadUnifiedPage = async (p: number, silent = false) => {
+    if (!silent) setLoadingMessages(true);
     try {
       const data = await api.messages.unified(p);
       setMessages(data.messages);
@@ -392,7 +392,22 @@ export default function App() {
     } catch {
       notify('Failed to load messages', 'error');
     }
-    setLoadingMessages(false);
+    if (!silent) setLoadingMessages(false);
+  };
+
+  const loadStarredPage = async (p: number, silent = false) => {
+    if (!activeAccount) return;
+    if (!silent) setLoadingMessages(true);
+    try {
+      const data = await api.messages.listByAccount(activeAccount.id, p, 'starred');
+      setMessages(data.messages);
+      setTotalMessages(data.total);
+      setPage(data.page);
+      setPages(data.pages);
+    } catch {
+      notify('Failed to load starred', 'error');
+    }
+    if (!silent) setLoadingMessages(false);
   };
 
   // ─── Show starred across all folders ───
@@ -404,17 +419,7 @@ export default function App() {
     setSelectedMessage(null);
     setFullMessage(null);
     setSearchQuery('');
-    setLoadingMessages(true);
-    try {
-      const data = await api.messages.listByAccount(activeAccount.id, 1, 'starred');
-      setMessages(data.messages);
-      setTotalMessages(data.total);
-      setPage(data.page);
-      setPages(data.pages);
-    } catch {
-      notify('Failed to load starred', 'error');
-    }
-    setLoadingMessages(false);
+    await loadStarredPage(1);
   };
 
   // ─── Select message → load full body + thread ───
@@ -428,6 +433,9 @@ export default function App() {
       setMessages((prev) =>
         prev.map((m) => (m.id === msg.id ? { ...m, is_read: 1, spam_score: full.spam_score } : m)),
       );
+      if (!msg.is_read) {
+        void refreshFolders();
+      }
 
       if (msg.account_id !== activeAccount?.id) {
         const flds = await api.folders.list(msg.account_id);
@@ -548,12 +556,28 @@ export default function App() {
     setMessages((prev) => prev.filter((m) => m.id !== msgId));
   };
 
+  // ─── Refresh sidebar folder counts ───
+  const refreshFolders = async () => {
+    if (!activeAccount) return;
+    try {
+      const flds = await api.folders.list(activeAccount.id);
+      setFolders(flds);
+      if (activeFolder) {
+        const updated = flds.find((f) => f.id === activeFolder.id);
+        if (updated) setActiveFolder(updated);
+      }
+    } catch {
+      // non-fatal — sidebar counts refresh on next sync
+    }
+  };
+
   // ─── Delete ───
   const deleteMessage = async (msg: Message) => {
     advanceAfterRemove(msg.id);
     try {
       await api.messages.delete(msg.id);
       notify('Message deleted', 'info');
+      void Promise.all([reloadCurrentView(true, 1), refreshFolders()]);
     } catch {
       notify('Failed to delete', 'error');
       reloadCurrentView();
@@ -566,6 +590,7 @@ export default function App() {
     try {
       await api.messages.markSpam(msg.id);
       notify('Marked as spam', 'info');
+      void Promise.all([reloadCurrentView(true, 1), refreshFolders()]);
     } catch {
       notify('Failed to mark as spam', 'error');
       reloadCurrentView();
@@ -608,6 +633,7 @@ export default function App() {
     try {
       await api.messages.archive(msg.id);
       notify('Archived', 'info');
+      void Promise.all([reloadCurrentView(true, 1), refreshFolders()]);
     } catch {
       notify('Failed to archive', 'error');
       reloadCurrentView();
@@ -621,6 +647,7 @@ export default function App() {
       await api.messages.move(msg.id, folderId);
       const targetFolder = folders.find((f) => f.id === folderId);
       notify(`Moved to ${targetFolder?.name || 'folder'}`, 'info');
+      void Promise.all([reloadCurrentView(true, 1), refreshFolders()]);
     } catch {
       notify('Failed to move message', 'error');
       reloadCurrentView();
@@ -654,6 +681,7 @@ export default function App() {
     setCheckedIds(new Set());
     const ok = await runConcurrent(ids, (id) => api.messages.delete(id).then(() => {}));
     notify(`Deleted ${ok} message${ok !== 1 ? 's' : ''}`, 'info');
+    await Promise.all([reloadCurrentView(true, ok), refreshFolders()]);
   };
 
   const bulkArchive = async () => {
@@ -668,6 +696,7 @@ export default function App() {
     setCheckedIds(new Set());
     const ok = await runConcurrent(ids, (id) => api.messages.archive(id).then(() => {}));
     notify(`Archived ${ok} message${ok !== 1 ? 's' : ''}`, 'info');
+    await Promise.all([reloadCurrentView(true, ok), refreshFolders()]);
   };
 
   const bulkSpam = async () => {
@@ -682,6 +711,7 @@ export default function App() {
     setCheckedIds(new Set());
     const ok = await runConcurrent(ids, (id) => api.messages.markSpam(id).then(() => {}));
     notify(`Moved ${ok} message${ok !== 1 ? 's' : ''} to spam`, 'info');
+    await Promise.all([reloadCurrentView(true, ok), refreshFolders()]);
   };
 
   const bulkMarkRead = async (read: boolean) => {
@@ -693,6 +723,7 @@ export default function App() {
     setCheckedIds(new Set());
     await runConcurrent(ids, (id) => api.messages.update(id, { is_read: read }).then(() => {}));
     notify(`Marked ${ids.length} as ${read ? 'read' : 'unread'}`, 'info');
+    await refreshFolders();
   };
 
   // ─── Empty trash ───
@@ -873,12 +904,22 @@ export default function App() {
     setRefreshing(false);
   };
 
-  // ─── Reload current view after error ───
-  const reloadCurrentView = () => {
+  // ─── Reload current view ───
+  const reloadCurrentView = async (silent = false, removedCount = 0) => {
+    if (searchQuery.trim()) {
+      if (removedCount > 0) {
+        setTotalMessages((prev) => Math.max(0, prev - removedCount));
+      } else {
+        handleSearch(searchQuery);
+      }
+      return;
+    }
     if (showUnified) {
-      loadUnifiedPage(page);
+      await loadUnifiedPage(page, silent);
+    } else if (showStarred) {
+      await loadStarredPage(page, silent);
     } else if (activeFolder) {
-      loadMessages(activeFolder.id, page);
+      await loadMessages(activeFolder.id, page, silent);
     }
   };
 
@@ -967,6 +1008,8 @@ export default function App() {
             setPage(p);
             if (showUnified) {
               loadUnifiedPage(p);
+            } else if (showStarred) {
+              loadStarredPage(p);
             } else if (activeFolder) {
               loadMessages(activeFolder.id, p);
             }

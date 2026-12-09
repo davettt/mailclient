@@ -44,10 +44,35 @@ const updateSchema = z.object({
   is_starred: z.boolean().optional(),
 });
 
+function recalcFolderCounts(folderIds: (string | null | undefined)[]) {
+  const uniqueIds = Array.from(new Set(folderIds.filter((id): id is string => Boolean(id))));
+  for (const fid of uniqueIds) {
+    const counts = db
+      .prepare(
+        `SELECT COUNT(*) as total, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread
+         FROM messages WHERE folder_id = ?`,
+      )
+      .get(fid) as { total: number; unread: number | null };
+    db.prepare('UPDATE folders SET total_messages = ?, unread_messages = ? WHERE id = ?').run(
+      counts.total,
+      counts.unread || 0,
+      fid,
+    );
+  }
+}
+
 router.get('/folder/:folderId', (req: Request, res: Response) => {
   const { folderId } = req.params;
-  const page = parseInt(req.query.page as string) || 1;
-  const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
+  const requestedPage = parseInt(req.query.page as string) || 1;
+  const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
+
+  const total = db
+    .prepare(
+      'SELECT COUNT(DISTINCT COALESCE(thread_id, id)) as count FROM messages WHERE folder_id = ?',
+    )
+    .get(folderId) as { count: number };
+  const totalPages = Math.ceil(total.count / limit);
+  const page = totalPages > 0 ? Math.min(Math.max(1, requestedPage), totalPages) : 1;
   const offset = (page - 1) * limit;
 
   const messages = db
@@ -87,25 +112,18 @@ router.get('/folder/:folderId', (req: Request, res: Response) => {
     )
     .all(folderId, folderId, limit, offset);
 
-  const total = db
-    .prepare(
-      'SELECT COUNT(DISTINCT COALESCE(thread_id, id)) as count FROM messages WHERE folder_id = ?',
-    )
-    .get(folderId) as { count: number };
-
   res.json({
     messages,
     total: total.count,
     page,
-    pages: Math.ceil(total.count / limit),
+    pages: totalPages,
   });
 });
 
 router.get('/account/:accountId', (req: Request, res: Response) => {
   const { accountId } = req.params;
-  const page = parseInt(req.query.page as string) || 1;
-  const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
-  const offset = (page - 1) * limit;
+  const requestedPage = parseInt(req.query.page as string) || 1;
+  const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
   const filter = req.query.filter as string;
 
   let where = 'WHERE m.account_id = ?';
@@ -116,6 +134,13 @@ router.get('/account/:accountId', (req: Request, res: Response) => {
   } else if (filter === 'starred') {
     where += ' AND m.is_starred = 1';
   }
+
+  const total = db.prepare(`SELECT COUNT(*) as count FROM messages m ${where}`).get(...params) as {
+    count: number;
+  };
+  const totalPages = Math.ceil(total.count / limit);
+  const page = totalPages > 0 ? Math.min(Math.max(1, requestedPage), totalPages) : 1;
+  const offset = (page - 1) * limit;
 
   const messages = db
     .prepare(
@@ -134,23 +159,18 @@ router.get('/account/:accountId', (req: Request, res: Response) => {
     )
     .all(...params, limit, offset);
 
-  const total = db.prepare(`SELECT COUNT(*) as count FROM messages m ${where}`).get(...params) as {
-    count: number;
-  };
-
   res.json({
     messages,
     total: total.count,
     page,
-    pages: Math.ceil(total.count / limit),
+    pages: totalPages,
   });
 });
 
 // Unified inbox across ALL accounts
 router.get('/unified', (req: Request, res: Response) => {
-  const page = parseInt(req.query.page as string) || 1;
-  const limit = Math.min(parseInt(req.query.limit as string) || 50, 200);
-  const offset = (page - 1) * limit;
+  const requestedPage = parseInt(req.query.page as string) || 1;
+  const limit = Math.min(Math.max(parseInt(req.query.limit as string) || 50, 1), 200);
   const filter = req.query.filter as string;
 
   let filterClause = '';
@@ -159,6 +179,17 @@ router.get('/unified', (req: Request, res: Response) => {
   } else if (filter === 'starred') {
     filterClause = ' AND m.is_starred = 1';
   }
+
+  const total = db
+    .prepare(
+      `SELECT COUNT(DISTINCT COALESCE(m.thread_id, m.id)) as count
+       FROM messages m JOIN folders f ON m.folder_id = f.id
+       WHERE f.type = 'inbox'${filterClause}`,
+    )
+    .get() as { count: number };
+  const totalPages = Math.ceil(total.count / limit);
+  const page = totalPages > 0 ? Math.min(Math.max(1, requestedPage), totalPages) : 1;
+  const offset = (page - 1) * limit;
 
   const messages = db
     .prepare(
@@ -201,19 +232,11 @@ router.get('/unified', (req: Request, res: Response) => {
     )
     .all(limit, offset);
 
-  const total = db
-    .prepare(
-      `SELECT COUNT(DISTINCT COALESCE(m.thread_id, m.id)) as count
-       FROM messages m JOIN folders f ON m.folder_id = f.id
-       WHERE f.type = 'inbox'${filterClause}`,
-    )
-    .get() as { count: number };
-
   res.json({
     messages,
     total: total.count,
     page,
-    pages: Math.ceil(total.count / limit),
+    pages: totalPages,
   });
 });
 
@@ -682,17 +705,7 @@ router.post('/:id/spam', async (req: Request, res: Response) => {
       });
     }
 
-    const counts = db
-      .prepare(
-        `SELECT COUNT(*) as total, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread
-      FROM messages WHERE folder_id = ?`,
-      )
-      .get(message.folder_id) as { total: number; unread: number };
-    db.prepare('UPDATE folders SET total_messages = ?, unread_messages = ? WHERE id = ?').run(
-      counts.total,
-      counts.unread || 0,
-      message.folder_id,
-    );
+    recalcFolderCounts([message.folder_id]);
 
     res.json({ moved: true });
   } catch (err: any) {
@@ -748,19 +761,7 @@ router.post('/:id/archive', async (req: Request, res: Response) => {
       });
     }
 
-    for (const fid of [message.folder_id, archiveFolder.id]) {
-      const counts = db
-        .prepare(
-          `SELECT COUNT(*) as total, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread
-          FROM messages WHERE folder_id = ?`,
-        )
-        .get(fid) as { total: number; unread: number };
-      db.prepare('UPDATE folders SET total_messages = ?, unread_messages = ? WHERE id = ?').run(
-        counts.total,
-        counts.unread || 0,
-        fid,
-      );
-    }
+    recalcFolderCounts([message.folder_id, archiveFolder.id]);
 
     res.json({ moved: true });
   } catch (err: any) {
@@ -847,6 +848,8 @@ router.post('/:id/move', async (req: Request, res: Response) => {
       });
     }
 
+    recalcFolderCounts([message.folder_id, targetFolder.id]);
+
     res.json({ moved: true });
   } catch (err: any) {
     console.error('Failed to move message:', err);
@@ -899,19 +902,7 @@ router.delete('/:id', async (req: Request, res: Response) => {
       }
     }
 
-    for (const fid of [message.folder_id, trashFolder?.id].filter(Boolean)) {
-      const counts = db
-        .prepare(
-          `SELECT COUNT(*) as total, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread
-        FROM messages WHERE folder_id = ?`,
-        )
-        .get(fid) as { total: number; unread: number };
-      db.prepare('UPDATE folders SET total_messages = ?, unread_messages = ? WHERE id = ?').run(
-        counts.total,
-        counts.unread || 0,
-        fid,
-      );
-    }
+    recalcFolderCounts([message.folder_id, trashFolder?.id]);
 
     res.json({ deleted: true });
   } catch (err: any) {

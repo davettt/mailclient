@@ -149,6 +149,67 @@ module.exports = async function run(port, dataDir) {
     );
   });
 
+  await test('updates trash folder counts and clamps pagination after deleting messages', async () => {
+    const db = new Database(path.join(dataDir, 'mail.db'));
+    try {
+      db.prepare(
+        "INSERT INTO folders (id, account_id, name, path, type, total_messages, unread_messages) VALUES ('fld-trash', 'acc-1', 'Trash', 'Trash', 'trash', 3, 2)",
+      ).run();
+      db.prepare(
+        "INSERT INTO folders (id, account_id, name, path, type, total_messages, unread_messages) VALUES ('fld-dest', 'acc-1', 'Saved', 'Saved', 'folder', 0, 0)",
+      ).run();
+      const ins = db.prepare(
+        'INSERT INTO messages (id, account_id, folder_id, from_address, subject, date, is_read) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      );
+      ins.run('t-1', 'acc-1', 'fld-trash', 'a@b.test', 'Trash 1', 1700000100, 0);
+      ins.run('t-2', 'acc-1', 'fld-trash', 'a@b.test', 'Trash 2', 1700000200, 0);
+      ins.run('t-3', 'acc-1', 'fld-trash', 'a@b.test', 'Trash 3', 1700000300, 1);
+    } finally {
+      db.close();
+    }
+
+    // With limit=2 and 3 messages, page 2 has 1 message
+    const before = await (
+      await fetch(`${base}/api/messages/folder/fld-trash?page=2&limit=2`)
+    ).json();
+    assert.strictEqual(before.total, 3);
+    assert.strictEqual(before.page, 2);
+    assert.strictEqual(before.pages, 2);
+    assert.strictEqual(before.messages.length, 1);
+
+    // Delete the message on page 2 (an unread message)
+    const delRes = await fetch(`${base}/api/messages/t-1`, {
+      method: 'DELETE',
+      headers: { origin: base },
+    });
+    assert.strictEqual(delRes.status, 200);
+
+    // Requesting page 2 again must clamp back to page 1 with the 2 remaining messages
+    const after = await (
+      await fetch(`${base}/api/messages/folder/fld-trash?page=2&limit=2`)
+    ).json();
+    assert.strictEqual(after.total, 2);
+    assert.strictEqual(after.page, 1);
+    assert.strictEqual(after.pages, 1);
+    assert.strictEqual(after.messages.length, 2);
+
+    // Move an unread message out of trash and verify both folder counts recalculate
+    const moveRes = await fetch(`${base}/api/messages/t-2/move`, {
+      method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({ folder_id: 'fld-dest' }),
+    });
+    assert.strictEqual(moveRes.status, 200);
+
+    const folders = await (await fetch(`${base}/api/folders/acc-1`)).json();
+    const trash = folders.find((f) => f.id === 'fld-trash');
+    const dest = folders.find((f) => f.id === 'fld-dest');
+    assert.strictEqual(trash.total_messages, 1);
+    assert.strictEqual(trash.unread_messages, 0);
+    assert.strictEqual(dest.total_messages, 1);
+    assert.strictEqual(dest.unread_messages, 1);
+  });
+
   console.log(`\n  Results: ${passed} passed, ${failed} failed\n`);
   return failed > 0 ? 1 : 0;
 };
