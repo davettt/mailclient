@@ -2,14 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Date and time formatting in the message list and message header now uses the browser's locale instead of a hardcoded `en-US` locale
+
 ### Security
 
 - Node.js runtime pin in `.nvmrc` moved from 24.20.0 to 24.22.1 to pick up the upstream Node.js security release
+- Node.js runtime pin in `.nvmrc` updated from 24.22.1 to 24.22.3
+- Upgraded `zod` from v3 to v4 (`4.6.7`) and migrated account email validation to `z.email()` to resolve upstream advisory `GHSA-mrhx-c7xc-m3w5`
+- Refreshed dependencies within allowed semver ranges (`dompurify` 3.5.1, `nodemailer` 10.6.4, `mailparser` 3.15.2, `body-parser` 1.20.9, `qs` 6.16.2, `@tiptap/*` 3.35.2, `html-validate` 11.27.0, `prettier` 3.10.2, `eslint-plugin-security` 4.2.1, `@types/react` 18.3.32)
 
 ### Changed
 
 - ESLint ignores `.claude/` so agent worktrees under `.claude/worktrees/` are no longer linted as duplicate copies of the source
 - `.husky/pre-commit` synced with the shared build-policy template
+- `.husky/pre-commit`, `.github/dependabot.yml`, and dependency check scripts in `package.json` synced with the shared build-policy templates
 
 ## [0.4.5] - 2026-10-16
 

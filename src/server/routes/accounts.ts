@@ -9,7 +9,7 @@ const router = Router();
 
 const imapAccountSchema = z.object({
   name: z.string().optional(),
-  email: z.string().email(),
+  email: z.email(),
   imap_host: z.string().min(1),
   imap_port: z.number().int().positive().optional().default(993),
   smtp_host: z.string().optional(),

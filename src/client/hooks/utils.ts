@@ -7,7 +7,7 @@ export function timeAgo(epoch: number): string {
   const days = Math.floor(diff / 86400);
   if (days < 7) return `${days}d`;
   const d = new Date(epoch * 1000);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
 export function formatDate(epoch: number): string {
@@ -15,9 +15,9 @@ export function formatDate(epoch: number): string {
   const now = new Date();
   const isToday = d.toDateString() === now.toDateString();
   if (isToday) {
-    return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    return d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   }
-  return d.toLocaleDateString('en-US', {
+  return d.toLocaleDateString(undefined, {
     month: 'short',
     day: 'numeric',
     year: d.getFullYear() !== now.getFullYear() ? 'numeric' : undefined,
