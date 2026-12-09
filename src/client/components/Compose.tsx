@@ -234,7 +234,9 @@ export default function Compose({
             <button
               onClick={() => setExpanded(!expanded)}
               style={headerBtnStyle}
-              title={expanded ? 'Collapse' : 'Expand'}
+              className="icon-tooltip"
+              data-tooltip={expanded ? 'Collapse' : 'Expand'}
+              aria-label={expanded ? 'Collapse' : 'Expand'}
             >
               {expanded ? (
                 <svg
@@ -266,7 +268,14 @@ export default function Compose({
                 </svg>
               )}
             </button>
-            <button onClick={onClose} style={headerBtnStyle} title="Close">
+            <button
+              onClick={onClose}
+              style={headerBtnStyle}
+              className="icon-tooltip"
+              data-tooltip="Close"
+              data-tooltip-align="right"
+              aria-label="Close"
+            >
               <svg
                 width="14"
                 height="14"

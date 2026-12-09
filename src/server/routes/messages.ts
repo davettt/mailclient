@@ -316,6 +316,41 @@ router.delete('/spam-whitelist/:domain', (req: Request, res: Response) => {
   res.json({ removed: true, whitelist });
 });
 
+// Build an RFC 6266 / RFC 5987 Content-Disposition header so Unicode filenames
+// (e.g. macOS screenshots containing U+202F narrow no-break space) never throw
+// ERR_INVALID_CHAR in Node's HTTP header writer.
+function buildContentDisposition(rawFilename: string, inline: boolean): string {
+  if (inline) return 'inline';
+
+  const safeName =
+    Array.from(rawFilename || 'attachment')
+      .filter((ch) => {
+        const code = ch.charCodeAt(0);
+        return code >= 0x20 && code !== 0x7f && ch !== '/' && ch !== '\\';
+      })
+      .join('')
+      .trim() || 'attachment';
+
+  const asciiFallback =
+    Array.from(safeName)
+      .map((ch) => {
+        const code = ch.charCodeAt(0);
+        if (ch === '"') return "'";
+        if (code >= 0x20 && code <= 0x7e) return ch;
+        if (/\s/.test(ch)) return ' ';
+        return '_';
+      })
+      .join('')
+      .trim() || 'attachment';
+
+  const encodedUtf8 = encodeURIComponent(safeName).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`;
+}
+
 // Attachment endpoints (must be before /:id catch-all)
 router.get('/attachment/:attachmentId', (req: Request, res: Response) => {
   const att = db.prepare('SELECT * FROM attachments WHERE id = ?').get(req.params.attachmentId) as
@@ -333,10 +368,7 @@ router.get('/attachment/:attachmentId', (req: Request, res: Response) => {
   res.set('Content-Type', inline ? ct : 'application/octet-stream');
   res.set('Content-Length', String(att.content.length));
   res.set('X-Content-Type-Options', 'nosniff');
-  res.set(
-    'Content-Disposition',
-    inline ? 'inline' : `attachment; filename="${att.filename.replace(/"/g, '\\"')}"`,
-  );
+  res.set('Content-Disposition', buildContentDisposition(att.filename, inline));
   res.end(att.content);
 });
 

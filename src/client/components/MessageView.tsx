@@ -241,7 +241,14 @@ export default function MessageView({
           flexShrink: 0,
         }}
       >
-        <button onClick={onBack} style={toolBtnStyle} title="Back">
+        <button
+          onClick={onBack}
+          style={toolBtnStyle}
+          className="tool-btn icon-tooltip"
+          data-tooltip="Back"
+          data-tooltip-align="left"
+          aria-label="Back"
+        >
           <svg
             width="18"
             height="18"
@@ -257,7 +264,13 @@ export default function MessageView({
         <div style={{ flex: 1 }} />
 
         {/* Reply */}
-        <button onClick={() => onReply(message)} style={toolBtnStyle} title="Reply">
+        <button
+          onClick={() => onReply(message)}
+          style={toolBtnStyle}
+          className="tool-btn icon-tooltip"
+          data-tooltip="Reply"
+          aria-label="Reply"
+        >
           <svg
             width="16"
             height="16"
@@ -272,7 +285,13 @@ export default function MessageView({
         </button>
 
         {/* Reply All */}
-        <button onClick={() => onReplyAll(message)} style={toolBtnStyle} title="Reply All">
+        <button
+          onClick={() => onReplyAll(message)}
+          style={toolBtnStyle}
+          className="tool-btn icon-tooltip"
+          data-tooltip="Reply All"
+          aria-label="Reply All"
+        >
           <svg
             width="16"
             height="16"
@@ -288,7 +307,13 @@ export default function MessageView({
         </button>
 
         {/* Forward */}
-        <button onClick={() => onForward(message)} style={toolBtnStyle} title="Forward">
+        <button
+          onClick={() => onForward(message)}
+          style={toolBtnStyle}
+          className="tool-btn icon-tooltip"
+          data-tooltip="Forward"
+          aria-label="Forward"
+        >
           <svg
             width="16"
             height="16"
@@ -303,7 +328,13 @@ export default function MessageView({
         </button>
 
         {/* Archive */}
-        <button onClick={() => onArchive(message)} style={toolBtnStyle} title="Archive (A)">
+        <button
+          onClick={() => onArchive(message)}
+          style={toolBtnStyle}
+          className="tool-btn icon-tooltip"
+          data-tooltip="Archive (A)"
+          aria-label="Archive (A)"
+        >
           <svg
             width="16"
             height="16"
@@ -327,7 +358,9 @@ export default function MessageView({
             ...toolBtnStyle,
             color: message.is_starred ? 'var(--accent)' : undefined,
           }}
-          title={message.is_starred ? 'Unstar' : 'Star'}
+          className="tool-btn icon-tooltip"
+          data-tooltip={message.is_starred ? 'Unstar' : 'Star'}
+          aria-label={message.is_starred ? 'Unstar' : 'Star'}
         >
           {message.is_starred ? '★' : '☆'}
         </button>
@@ -340,7 +373,9 @@ export default function MessageView({
               setShowMoreMenu(false);
             }}
             style={toolBtnStyle}
-            title="Move to folder"
+            className="tool-btn icon-tooltip"
+            data-tooltip={showMoveMenu ? undefined : 'Move to folder'}
+            aria-label="Move to folder"
           >
             <svg
               width="16"
@@ -387,7 +422,9 @@ export default function MessageView({
               setShowMoveMenu(false);
             }}
             style={toolBtnStyle}
-            title="More actions"
+            className="tool-btn icon-tooltip"
+            data-tooltip={showMoreMenu ? undefined : 'More actions'}
+            aria-label="More actions"
           >
             <svg
               width="16"
@@ -440,7 +477,10 @@ export default function MessageView({
         <button
           onClick={() => onDelete(message)}
           style={{ ...toolBtnStyle, color: 'var(--red)' }}
-          title="Delete"
+          className="tool-btn icon-tooltip"
+          data-tooltip="Delete (Del)"
+          data-tooltip-align="right"
+          aria-label="Delete (Del)"
         >
           <svg
             width="16"
@@ -1068,7 +1108,6 @@ function DropdownMenu({ children, onClose }: { children: React.ReactNode; onClos
 const toolBtnStyle: React.CSSProperties = {
   background: 'none',
   border: 'none',
-  color: 'var(--text-tertiary)',
   cursor: 'pointer',
   padding: 8,
   borderRadius: 'var(--radius-sm)',

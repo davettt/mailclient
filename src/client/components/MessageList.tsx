@@ -105,7 +105,9 @@ export default function MessageList({
           {messages.length > 0 && (
             <button
               onClick={allChecked ? onDeselectAll : onSelectAll}
-              title={allChecked ? 'Deselect all' : 'Select all'}
+              className="icon-tooltip"
+              data-tooltip={allChecked ? 'Deselect all' : 'Select all'}
+              aria-label={allChecked ? 'Deselect all' : 'Select all'}
               style={{
                 background: 'none',
                 border: 'none',
@@ -147,7 +149,10 @@ export default function MessageList({
           )}
           <button
             onClick={onRefresh}
-            title="Sync"
+            className="icon-tooltip"
+            data-tooltip="Sync"
+            data-tooltip-align="right"
+            aria-label="Sync"
             style={{
               background: 'none',
               border: 'none',

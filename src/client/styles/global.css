@@ -312,3 +312,69 @@ a {
   font-size: 13px;
   overflow-x: auto;
 }
+
+/* Toolbar icon buttons & instant hover tooltips */
+.tool-btn {
+  color: var(--text-tertiary);
+}
+
+.tool-btn:hover {
+  background: var(--bg-hover) !important;
+  color: var(--text-primary);
+}
+
+.icon-tooltip {
+  position: relative;
+}
+
+.icon-tooltip[data-tooltip]::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%) translateY(-2px);
+  padding: 5px 8px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  font-family: var(--font-body);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.12s ease,
+    transform 0.12s ease,
+    visibility 0.12s ease;
+  z-index: 200;
+}
+
+.icon-tooltip[data-tooltip-align='left']::after {
+  left: 0;
+  transform: translateY(-2px);
+}
+
+.icon-tooltip[data-tooltip-align='right']::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-2px);
+}
+
+.icon-tooltip[data-tooltip]:hover::after,
+.icon-tooltip[data-tooltip]:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+.icon-tooltip[data-tooltip-align='left']:hover::after,
+.icon-tooltip[data-tooltip-align='left']:focus-visible::after,
+.icon-tooltip[data-tooltip-align='right']:hover::after,
+.icon-tooltip[data-tooltip-align='right']:focus-visible::after {
+  transform: translateY(0);
+}

@@ -6,6 +6,8 @@
  */
 const http = require('http');
 const assert = require('assert');
+const path = require('path');
+const Database = require('better-sqlite3');
 
 const FAKE_ID = '00000000-0000-0000-0000-000000000000';
 
@@ -24,7 +26,7 @@ function rawGet(port, urlPath, host) {
   });
 }
 
-module.exports = async function run(port) {
+module.exports = async function run(port, dataDir) {
   const base = `http://127.0.0.1:${port}`;
   let passed = 0;
   let failed = 0;
@@ -97,6 +99,54 @@ module.exports = async function run(port) {
       body: JSON.stringify({}),
     });
     assert.strictEqual(own.status, 200, 'own origin');
+  });
+
+  await test('downloads attachments with Unicode filenames (e.g. macOS screenshot U+202F)', async () => {
+    const db = new Database(path.join(dataDir, 'mail.db'));
+    const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const screenshotName = 'Screenshot 2026-12-10 at 7.40.36\u202fam.png';
+    const specialName = 'résumé "final"\r\n/evil.pdf';
+    try {
+      db.prepare(
+        "INSERT INTO accounts (id, name, email) VALUES ('acc-1', 'Test', 'a@b.test')",
+      ).run();
+      db.prepare(
+        "INSERT INTO folders (id, account_id, name, path, type) VALUES ('fld-1', 'acc-1', 'Sent', 'Sent', 'sent')",
+      ).run();
+      db.prepare(
+        "INSERT INTO messages (id, account_id, folder_id, from_address, subject, date, has_attachments) VALUES ('msg-1', 'acc-1', 'fld-1', 'a@b.test', 'Test', 1700000000, 1)",
+      ).run();
+      db.prepare(
+        'INSERT INTO attachments (id, message_id, filename, content_type, size, content) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run('att-mac', 'msg-1', screenshotName, 'image/png', payload.length, payload);
+      db.prepare(
+        'INSERT INTO attachments (id, message_id, filename, content_type, size, content) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run('att-special', 'msg-1', specialName, 'application/pdf', payload.length, payload);
+    } finally {
+      db.close();
+    }
+
+    const res = await fetch(`${base}/api/messages/attachment/att-mac`);
+    assert.strictEqual(res.status, 200, 'macOS screenshot download returns 200');
+    const disp = res.headers.get('content-disposition') || '';
+    assert.ok(
+      disp.includes('filename="Screenshot 2026-12-10 at 7.40.36 am.png"'),
+      `ASCII fallback preserved: ${disp}`,
+    );
+    assert.ok(
+      disp.includes("filename*=UTF-8''Screenshot%202026-12-10%20at%207.40.36%E2%80%AFam.png"),
+      `RFC 5987 UTF-8 filename* preserved: ${disp}`,
+    );
+    const bytes = Buffer.from(await res.arrayBuffer());
+    assert.ok(bytes.equals(payload), 'downloaded binary matches stored payload');
+
+    const resSpecial = await fetch(`${base}/api/messages/attachment/att-special`);
+    assert.strictEqual(resSpecial.status, 200, 'special filename download returns 200');
+    const dispSpecial = resSpecial.headers.get('content-disposition') || '';
+    assert.ok(
+      dispSpecial.includes(`filename="r_sum_ 'final'evil.pdf"`),
+      `control chars, slashes, quotes sanitized: ${dispSpecial}`,
+    );
   });
 
   console.log(`\n  Results: ${passed} passed, ${failed} failed\n`);

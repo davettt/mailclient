@@ -54,7 +54,7 @@ async function run() {
     // load something unintended.
     const mode = process.argv[2] || 'smoke';
     const runTests = mode === 'integration' ? require('./integration.js') : require('./smoke.js');
-    exitCode = await runTests(TEST_PORT);
+    exitCode = await runTests(TEST_PORT, dataDir);
   } catch (err) {
     console.error(`Harness failed: ${err.message}`);
     if (serverLog) console.error(`--- server output ---\n${serverLog}`);

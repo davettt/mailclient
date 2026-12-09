@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Attachment downloads no longer fail when filenames contain Unicode characters (such as the narrow no-break space in macOS screenshot names); `Content-Disposition` now sends a sanitized ASCII fallback alongside an RFC 5987 UTF-8 `filename*` parameter
+- Top toolbar icon buttons in the message view, message list header, and compose header now display instant hover tooltips and hover feedback
 - Date and time formatting in the message list and message header now uses the browser's locale instead of a hardcoded `en-US` locale
 
 ### Security
