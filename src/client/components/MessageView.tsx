@@ -1020,7 +1020,9 @@ function MessageBody({
           overflow: 'auto',
         }}
       >
-        {headersData?.source || message.raw_source || '(no source available)'}
+        {headersData?.source ||
+          message.raw_source ||
+          '(The source is not stored on this computer. Connect to the internet to view it.)'}
       </pre>
     );
   }

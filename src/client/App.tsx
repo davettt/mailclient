@@ -4,6 +4,7 @@ import { sortFolders, parseAddresses, formatAddress } from './hooks/utils';
 import Sidebar from './components/Sidebar';
 import MessageListComp from './components/MessageList';
 import MessageView from './components/MessageView';
+import OfflineMail from './components/OfflineMail';
 import Compose from './components/Compose';
 import AddAccount from './components/AddAccount';
 import SignatureEditor from './components/SignatureEditor';
@@ -63,6 +64,7 @@ export default function App() {
   const [showSignatureEditor, setShowSignatureEditor] = useState(false);
   const [spamWhitelist, setSpamWhitelist] = useState<string[]>([]);
   const [showTrustedSenders, setShowTrustedSenders] = useState(false);
+  const [showOfflineMail, setShowOfflineMail] = useState(false);
   const [messageFolders, setMessageFolders] = useState<Folder[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
@@ -165,6 +167,7 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (showCompose || showAddAccount || confirmDialog) return;
+      if (showOfflineMail || showTrustedSenders) return;
 
       if ((e.key === 'Delete' || e.key === 'Backspace') && (checkedIds.size > 0 || fullMessage)) {
         e.preventDefault();
@@ -987,6 +990,7 @@ export default function App() {
           onSetDefault={setDefaultAccount}
           onSignatures={() => setShowSignatureEditor(true)}
           onTrustedSenders={() => setShowTrustedSenders(true)}
+          onOfflineMail={() => setShowOfflineMail(true)}
           trustedSenderCount={spamWhitelist.length}
           theme={theme}
           themeSetting={themeSetting}
@@ -1111,6 +1115,8 @@ export default function App() {
           onClose={() => setShowSignatureEditor(false)}
         />
       )}
+
+      {showOfflineMail && <OfflineMail onClose={() => setShowOfflineMail(false)} />}
 
       {/* Trusted Senders */}
       {showTrustedSenders && (

@@ -7,6 +7,7 @@
  *   key-import       Store a recovery key in this Mac's Keychain (new or repaired Mac)
  *   encrypt          Encrypt mail.db. The original is renamed, never deleted
  *   backup [dir]     Write an encrypted backup (default: DATA_DIR/backups/manual)
+ *   auto             The app runs this hourly: a daily local backup, and a weekly one in BACKUP_DIR
  *   check <file>     Open a backup using only a recovery key you type in
  *   restore <file>   Replace mail.db with a backup, after saving a copy of the current one
  *
@@ -238,40 +239,68 @@ async function encrypt() {
   console.log('Time Machine and other backups made before now also hold readable copies.');
 }
 
+// On APFS a clone is instant and shares its space with the original until either changes.
+function cloneFile(from, to) {
+  execFileSync('/bin/cp', [process.platform === 'darwin' ? '-c' : '--reflink=auto', from, to]);
+  fs.chmodSync(to, 0o600);
+}
+
+const sameDisk = (a, b) => fs.statSync(a).dev === fs.statSync(b).dev;
+
 /** Copies a database that may be in use. The write lock keeps the file and its WAL in step. */
 function snapshot(target) {
   const key = cipher.readKey();
   if (!key) throw new Error('No database key found.');
   if (cipher.fileState(dbPath) !== 'encrypted') throw new Error('mail.db is not encrypted.');
   finishBeforeStopping();
-  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-  needSpace(fs.statSync(dbPath).size * 1.5, path.dirname(target));
-  const temp = `${target}.partial`;
+  const dir = path.dirname(target);
+  const staging = path.join(dataDir, 'backups');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
+  const size = fs.statSync(dbPath).size;
+  needSpace(size * 1.2, staging);
+  const elsewhere = !sameDisk(staging, dir);
+  if (elsewhere) needSpace(size * 1.1, dir);
+  if (fs.existsSync(target)) throw new Error(`${target} already exists.`);
+  // Copied beside mail.db first, so the app is locked only for a moment even when the
+  // backup goes to a slow external drive.
+  const temp = path.join(staging, `.partial-${stamp()}`);
+  const outside = `${target}.partial`;
   const db = cipher.openEncrypted(dbPath, key);
   try {
     db.pragma('busy_timeout = 10000');
     db.exec('BEGIN IMMEDIATE');
     try {
-      copyExact(dbPath, temp);
-      if (fs.existsSync(`${dbPath}-wal`)) copyExact(`${dbPath}-wal`, `${temp}-wal`);
+      cloneFile(dbPath, temp);
+      if (fs.existsSync(`${dbPath}-wal`)) cloneFile(`${dbPath}-wal`, `${temp}-wal`);
     } finally {
       db.exec('COMMIT');
     }
+    db.close();
     const copy = cipher.openEncrypted(temp, key);
+    let summary;
     try {
       copy.pragma('journal_mode = DELETE');
       assertHealthy(copy);
-      console.log(`Checked: ${countMail(copy)}.`);
+      summary = countMail(copy);
     } finally {
       copy.close();
     }
-    if (fs.existsSync(target)) throw new Error(`${target} already exists.`);
-    fs.renameSync(temp, target);
+    if (elsewhere) {
+      copyExact(temp, outside);
+      summary = inspect(outside, key); // the copy on the other drive, read back
+      fs.renameSync(outside, target);
+      removeTemp(temp);
+    } else {
+      fs.renameSync(temp, target);
+    }
+    console.log(`Checked: ${summary}.`);
   } catch (err) {
     removeTemp(temp);
+    if (elsewhere) removeTemp(outside);
     throw err;
   } finally {
-    db.close();
+    if (db.open) db.close();
   }
 }
 
@@ -282,6 +311,53 @@ function backup(dir) {
   );
   snapshot(target);
   console.log(`Encrypted backup saved: ${target}`);
+}
+
+const KEEP_DAILY = 7;
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const BACKUP_NAME = /^mail-\d{8}-\d{9}\.db$/;
+
+const backupsIn = (dir) =>
+  fs.existsSync(dir)
+    ? fs
+        .readdirSync(dir)
+        .filter((f) => BACKUP_NAME.test(f))
+        .sort()
+        .map((f) => path.join(dir, f))
+    : [];
+
+// From the name (UTC): a cloned file can carry the original's dates.
+const takenAt = (file) =>
+  new Date(
+    path
+      .basename(file)
+      .replace(/^mail-(....)(..)(..)-(..)(..)(..)(...)\.db$/, '$1-$2-$3T$4:$5:$6.$7Z'),
+  );
+
+/** Daily local backup, and a weekly one in BACKUP_DIR while that drive is connected. */
+function auto() {
+  // Left by a power cut. Another run may own a recent one.
+  const staging = path.join(dataDir, 'backups');
+  if (fs.existsSync(staging)) {
+    for (const f of fs.readdirSync(staging).filter((name) => name.startsWith('.partial-'))) {
+      const file = path.join(staging, f);
+      if (Date.now() - fs.statSync(file).mtimeMs > WEEK_MS / 7) removeTemp(file);
+    }
+  }
+  const daily = path.join(staging, 'daily');
+  const last = backupsIn(daily).at(-1);
+  const today = new Date().toDateString();
+  if (!last || takenAt(last).toDateString() !== today) {
+    backup(daily);
+    // Only the app's own daily copies, and only once a newer one has been checked.
+    backupsIn(daily)
+      .slice(0, -KEEP_DAILY)
+      .forEach((f) => fs.rmSync(f));
+  }
+  const external = process.env.BACKUP_DIR;
+  if (!external || !fs.existsSync(external)) return; // drive not connected
+  const newest = backupsIn(external).at(-1);
+  if (!newest || Date.now() - takenAt(newest) > WEEK_MS) backup(external);
 }
 
 function inspect(file, key) {
@@ -364,6 +440,7 @@ const commands = {
   },
   encrypt,
   backup,
+  auto,
   check,
   restore,
 };

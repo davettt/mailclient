@@ -36,6 +36,13 @@ router.get('/:accountId', (req: Request, res: Response) => {
       continue;
     }
 
+    // Two Sent or Archive folders that both hold mail are both shown, or one could not be opened.
+    const holdsMail = (f: FolderRow) => f.total_messages > 0 || (f.server_total ?? 0) > 0;
+    if (['sent', 'archive'].includes(folder.type) && holdsMail(folder) && holdsMail(existing)) {
+      result.push(folder);
+      continue;
+    }
+
     const hasFlag = (folder.flags || '').includes(specialFlag);
     const existingHasFlag = (existing.flags || '').includes(specialFlag);
 

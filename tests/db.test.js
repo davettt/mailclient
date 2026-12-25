@@ -24,6 +24,7 @@ const env = (dir, extra = {}) => ({
   PORT: String(PORT),
   DB_KEY: KEY,
   DB_ENCRYPTION: 'off',
+  BACKUP_DIR: '', // set here so this machine's .env cannot send test backups to a real drive
   ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
   ...extra,
 });
@@ -285,4 +286,37 @@ test('restore refuses a damaged backup and leaves the current database alone', (
   const was = hash(dbFile(dir));
   assert.strictEqual(run(dir, ['restore', bad]).code, 1);
   assert.strictEqual(hash(dbFile(dir)), was);
+});
+
+test('automatic backups: one a day, seven kept, weekly to another folder, never deleted there', async () => {
+  const dir = await makeMailbox('auto');
+  assert.strictEqual(run(dir, ['encrypt'], { input: `${KEY}\n` }).code, 0);
+  const daily = path.join(dir, 'backups', 'daily');
+  const external = fs.mkdtempSync(path.join(root, 'external-'));
+  fs.mkdirSync(daily, { recursive: true });
+  const name = (day) => `mail-202601${String(day).padStart(2, '0')}-000000000.db`;
+  for (let day = 1; day <= 9; day++) fs.writeFileSync(path.join(external, name(day)), 'old');
+  for (let day = 1; day <= 9; day++) fs.writeFileSync(path.join(daily, name(day)), 'old');
+  fs.writeFileSync(path.join(daily, 'notes.txt'), 'not a backup');
+
+  const first = run(dir, ['auto'], { BACKUP_DIR: external });
+  assert.strictEqual(first.code, 0, first.out);
+  const kept = fs.readdirSync(daily).filter((f) => f.endsWith('.db'));
+  assert.strictEqual(kept.length, 7);
+  assert.ok(!kept.includes(name(1)) && kept.includes(name(9)), 'the oldest went first');
+  assert.ok(fs.existsSync(path.join(daily, 'notes.txt')), 'other files are left alone');
+  assert.strictEqual(fs.readdirSync(external).length, 10, 'nothing is deleted outside');
+  const newest = path.join(external, fs.readdirSync(external).sort().at(-1));
+  assert.match(run(dir, ['check', newest], { input: `${KEY}\n` }).out, /1 accounts, 40 emails/);
+
+  assert.strictEqual(run(dir, ['auto'], { BACKUP_DIR: external }).code, 0);
+  assert.strictEqual(fs.readdirSync(daily).length, 8, 'no second copy on the same day');
+  assert.strictEqual(fs.readdirSync(external).length, 10, 'nor in the same week');
+  const missing = path.join(root, 'not-connected');
+  assert.strictEqual(run(dir, ['auto'], { BACKUP_DIR: missing }).code, 0);
+  assert.ok(!fs.existsSync(missing), 'a drive that is not connected is not created');
+  assert.deepStrictEqual(
+    fs.readdirSync(path.join(dir, 'backups')).filter((f) => f.startsWith('.partial')),
+    [],
+  );
 });

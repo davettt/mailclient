@@ -9,6 +9,8 @@ A lightweight local email client built with Express, React, and SQLite. Connects
 - **IMAP/SMTP support** — Connect any standard mail server (Gmail, Fastmail, Outlook, Yahoo, ProtonMail Bridge, self-hosted, etc.)
 - **Multi-account** — Manage multiple email accounts with unified inbox
 - **Mailbox sync** — Downloads and caches messages locally in SQLite with incremental sync
+- **Offline mail** — Optional full local copy of every email and attachment, read-only on the server. See [Reading mail offline](#reading-mail-offline-optional)
+- **Encrypted backups** — With `DB_ENCRYPTION=on`, automatic daily backups, plus weekly copies to an external drive if `BACKUP_DIR` is set
 - **Three-pane layout** — Sidebar folders, message list, and reading pane
 - **Rich text compose** — TipTap editor with formatting toolbar and plain text toggle
 - **Reply, Reply All, Forward** — Full email composition with SMTP sending
@@ -36,12 +38,16 @@ src/
 │   │   ├── cipher.ts         # Database key, SQLCipher open, encryption checks
 │   │   └── database.ts       # SQLite schema + typed helpers
 │   ├── services/
+│   │   ├── backups.ts        # Automatic encrypted backups (daily, and weekly to BACKUP_DIR)
 │   │   ├── imap.ts           # IMAP connection pool, sync, flag management
+│   │   ├── mailStore.ts      # Saving messages, removals from the server, folder counts
+│   │   ├── offline.ts        # Offline mail download, pause and resume
 │   │   └── smtp.ts           # SMTP sending + Sent folder IMAP APPEND
 │   ├── routes/
 │   │   ├── accounts.ts       # Account CRUD + sync triggers
 │   │   ├── folders.ts        # Folder listing + per-folder sync
-│   │   └── messages.ts       # Message list, read, update, delete, search, send, settings
+│   │   ├── messages.ts       # Message list, read, update, delete, search, send, settings
+│   │   └── offline.ts        # Offline mail status and controls
 │   └── utils/
 │       ├── apiAuth.ts        # Access token and per-item link signatures
 │       └── buildCheck.ts     # Stale build detection
@@ -57,6 +63,7 @@ src/
 │   │   ├── Sidebar.tsx       # Folder nav, unified inbox, account switcher, theme toggle
 │   │   ├── MessageList.tsx   # Scrollable message list with search and pagination
 │   │   ├── MessageView.tsx   # Email reader with HTML/text/headers/source views
+│   │   ├── OfflineMail.tsx   # Offline mail download status and controls
 │   │   ├── Compose.tsx       # Rich text compose modal with expand/collapse
 │   │   └── AddAccount.tsx    # IMAP account setup form
 │   └── styles/
@@ -88,6 +95,7 @@ DATA_DIR=/Users/yourname/.mailclient-data   # Absolute path OUTSIDE cloud-synced
 ENCRYPTION_KEY=   # Required. Generate: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 DB_ENCRYPTION=off # Optional. "on" requires an encrypted mail.db (default: off). See below
 DB_KEY=           # Optional. 64 hex characters; only where there is no macOS Keychain
+BACKUP_DIR=       # Optional. Existing folder (e.g. on an external drive) for weekly backups. Needs DB_ENCRYPTION=on
 ```
 
 > **Important:** Do not store the SQLite database inside a cloud-synced directory (Tresorit, Dropbox, iCloud Drive, etc.). Cloud sync can corrupt SQLite WAL files mid-transaction. Use an absolute path to a local-only directory like `~/.mailclient-data/`.
@@ -154,6 +162,8 @@ Set-up:
 
 With `DB_ENCRYPTION=on`, the app refuses to start if the database is readable, missing or empty, or if the key is missing or wrong. It never creates a new database in its place. Any value other than `on` or `off` is an error. Restart other programs that read the database after encrypting or restoring it.
 
+**Automatic backups.** With `DB_ENCRYPTION=on`, the app makes an encrypted backup each day in `DATA_DIR/backups/daily` and keeps the newest 7. If `BACKUP_DIR` names an existing folder, such as one on an external drive, it also makes a weekly backup there while the drive is connected. The app never deletes anything in that folder.
+
 Run these commands in a terminal, because the key prompt is hidden:
 
 | Command           | Purpose                                                                        |
@@ -169,6 +179,17 @@ Run these commands in a terminal, because the key prompt is hidden:
 Each command is run as `npm run db -- <command>`.
 
 **New computer:** install the app, run `npm run db -- key-import` and paste the recovery key, run `npm run db -- restore <file>` with a backup, then set `DB_ENCRYPTION=on` in `.env`.
+
+## Reading mail offline (optional)
+
+Open **Offline Mail** in the sidebar and press **Start download**. The app keeps a copy of every email with its attachments, except Trash, Spam, Drafts and Starred.
+
+- Nothing is marked as read or changed on the server, since folders are opened read-only.
+- Press **Pause** to stop; downloading resumes after a restart.
+- The app checks for new mail hourly. It pauses when less than 5 GB is free on the drive holding `DATA_DIR`.
+- Allow roughly the size of your mailbox on the server in disk space.
+- Emails deleted on the server are deleted here too. If one check would remove more than 50 emails and over 5% of a folder, the app keeps them and asks you in Offline Mail.
+- View source needs a connection, because sources are not stored locally.
 
 ## Adding an account
 

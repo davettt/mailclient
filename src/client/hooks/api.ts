@@ -107,6 +107,30 @@ export interface Settings {
   [key: string]: any;
 }
 
+export interface OfflineStatus {
+  enabled: boolean;
+  running: boolean;
+  problem: string | null;
+  accounts: {
+    id: string;
+    email: string;
+    stored: number;
+    total: number | null;
+    state: 'waiting' | 'checking' | 'downloading' | 'done' | 'error';
+    error: string | null;
+    failed: number;
+  }[];
+  held: { folder_id: string; folder: string; email: string; count: number }[];
+  backups: {
+    encrypted: boolean;
+    error: string | null;
+    local: number | null;
+    external: number | null;
+    externalConfigured: boolean;
+    externalConnected: boolean;
+  };
+}
+
 export const api = {
   accounts: {
     list: () => request<Account[]>('/accounts'),
@@ -213,6 +237,17 @@ export const api = {
       request<{ sent: boolean }>('/messages/send', {
         method: 'POST',
         body: JSON.stringify(data),
+      }),
+  },
+
+  offline: {
+    status: () => request<OfflineStatus>('/offline'),
+    setEnabled: (enabled: boolean) =>
+      request<OfflineStatus>('/offline', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+    resolveHeld: (folderId: string, action: 'keep' | 'remove') =>
+      request<{ count: number }>(`/offline/held/${folderId}`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
       }),
   },
 

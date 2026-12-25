@@ -6,7 +6,10 @@ import helmet from 'helmet';
 import accountRoutes from './routes/accounts';
 import folderRoutes from './routes/folders';
 import messageRoutes from './routes/messages';
+import offlineRoutes from './routes/offline';
+import { startBackups } from './services/backups';
 import { imapService } from './services/imap';
+import { offlineService } from './services/offline';
 import { requireApiToken } from './utils/apiAuth';
 import { checkBuildStale } from './utils/buildCheck';
 
@@ -111,6 +114,7 @@ app.use(express.json({ limit: '50mb' }));
 app.use('/api/accounts', accountRoutes);
 app.use('/api/folders', folderRoutes);
 app.use('/api/messages', messageRoutes);
+app.use('/api/offline', offlineRoutes);
 
 app.get('/api/build-status', (_req, res) => {
   res.json(checkBuildStale());
@@ -131,12 +135,14 @@ if (process.env.NODE_ENV === 'production') {
 
 process.on('SIGTERM', async () => {
   console.log('Shutting down...');
+  offlineService.stop();
   await imapService.disconnectAll();
   process.exit(0);
 });
 
 process.on('SIGINT', async () => {
   console.log('Shutting down...');
+  offlineService.stop();
   await imapService.disconnectAll();
   process.exit(0);
 });
@@ -145,4 +151,6 @@ process.on('SIGINT', async () => {
 // API is reachable by anyone on the same network.
 app.listen(PORT, HOST, () => {
   console.log(`Mail server running on http://${HOST}:${PORT}`);
+  offlineService.start();
+  startBackups();
 });

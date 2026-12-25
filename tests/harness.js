@@ -35,6 +35,8 @@ async function run() {
       ...process.env,
       PORT: String(TEST_PORT),
       DATA_DIR: dataDir,
+      DB_ENCRYPTION: 'off', // set here so this machine's .env cannot change the tests
+      BACKUP_DIR: '',
       // Throwaway key — the suite never handles real credentials.
       ENCRYPTION_KEY: crypto.randomBytes(32).toString('hex'),
     },

@@ -23,6 +23,7 @@ interface SidebarProps {
   onSetDefault: (a: Account) => void;
   onSignatures: () => void;
   onTrustedSenders: () => void;
+  onOfflineMail: () => void;
   trustedSenderCount: number;
   theme: Theme;
   themeSetting: ThemeSetting;
@@ -49,6 +50,7 @@ export default function Sidebar({
   onSetDefault,
   onSignatures,
   onTrustedSenders,
+  onOfflineMail,
   trustedSenderCount,
   theme,
   themeSetting,
@@ -328,6 +330,58 @@ export default function Sidebar({
             </svg>
           </span>
           Signatures
+        </button>
+        <button
+          onClick={onOfflineMail}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            width: '100%',
+            padding: '8px 6px',
+            background: 'transparent',
+            border: 'none',
+            borderRadius: 'var(--radius-sm)',
+            color: 'var(--text-secondary)',
+            fontSize: 12,
+            cursor: 'pointer',
+            transition: 'color 0.15s, background 0.15s',
+          }}
+          onMouseEnter={(e) => {
+            e.currentTarget.style.background = 'var(--bg-hover)';
+            e.currentTarget.style.color = 'var(--text-primary)';
+          }}
+          onMouseLeave={(e) => {
+            e.currentTarget.style.background = 'transparent';
+            e.currentTarget.style.color = 'var(--text-secondary)';
+          }}
+        >
+          <span
+            style={{
+              width: 28,
+              textAlign: 'center',
+              fontSize: 14,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </span>
+          Offline Mail
         </button>
         <button
           onClick={onTrustedSenders}

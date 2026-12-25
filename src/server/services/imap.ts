@@ -1,9 +1,18 @@
 import { ImapFlow } from 'imapflow';
-import { simpleParser, ParsedMail } from 'mailparser';
+import { simpleParser } from 'mailparser';
 import { v4 as uuid } from 'uuid';
 import db, { AccountRow, FolderRow, assignThreadIds } from '../db/database';
 import { decrypt } from '../utils/crypto';
 import { scoreSpam } from '../utils/spamCheck';
+import {
+  NewMessage,
+  applyRemovals,
+  checkUidValidity,
+  insertMessage,
+  saveBody,
+  toNewMessage,
+  updateFolderCounts,
+} from './mailStore';
 
 const FOLDER_TYPE_MAP: Record<string, string> = {
   '\\Inbox': 'inbox',
@@ -16,69 +25,49 @@ const FOLDER_TYPE_MAP: Record<string, string> = {
   '\\All': 'all',
 };
 
+// Whole names only: "Draft contracts" is an ordinary folder, and treating it as Drafts would
+// leave its mail out of the offline copy.
+const FOLDER_NAMES: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    inbox: ['inbox'],
+    sent: ['sent', 'sent items', 'sent messages', 'sent mail'],
+    drafts: ['draft', 'drafts'],
+    trash: ['trash', 'bin', 'deleted', 'deleted items', 'deleted messages'],
+    spam: ['spam', 'junk', 'junk e-mail', 'junk email', 'junk mail', 'bulk mail'],
+    archive: ['archive', 'archives'],
+  }).flatMap(([type, names]) => names.map((name) => [name, type])),
+);
+
 function detectFolderType(flags: string[], name: string): string {
   for (const flag of flags) {
     if (FOLDER_TYPE_MAP[flag]) return FOLDER_TYPE_MAP[flag];
   }
-  const lower = name.toLowerCase();
-  if (lower === 'inbox') return 'inbox';
-  if (lower.includes('sent')) return 'sent';
-  if (lower.includes('draft')) return 'drafts';
-  if (lower.includes('trash') || lower.includes('deleted')) return 'trash';
-  if (lower.includes('junk') || lower.includes('spam')) return 'spam';
-  if (lower.includes('archive')) return 'archive';
+  const known = FOLDER_NAMES[name.toLowerCase()];
+  if (known) return known;
   return 'folder';
 }
 
-function makeSnippet(text: string | undefined, maxLen = 150): string {
-  if (!text) return '';
-  return text.replace(/\s+/g, ' ').trim().substring(0, maxLen);
-}
-
-function extractRawHeaders(parsed: ParsedMail): string {
-  if (parsed.headerLines) {
-    return parsed.headerLines.map((h: any) => `${h.key}: ${h.line}`).join('\r\n');
-  }
-  if (parsed.headers) {
-    const lines: string[] = [];
-    parsed.headers.forEach((value: any, key: string) => {
-      const vals = Array.isArray(value) ? value : [value];
-      for (const v of vals) {
-        lines.push(`${key}: ${typeof v === 'object' ? JSON.stringify(v) : v}`);
-      }
-    });
-    return lines.join('\r\n');
-  }
-  return '';
-}
-
-function extractEnvelopeAddresses(addrs: any[] | undefined): string {
-  if (!addrs || !Array.isArray(addrs)) return '[]';
-  return JSON.stringify(
-    addrs.map((a: any) => ({
-      name: a.name || '',
-      address: a.address || '',
-    })),
-  );
-}
-
-/** Reply-To addresses from a parsed message as a JSON array ('[]' when absent). */
-export function extractReplyTo(parsed: ParsedMail): string {
-  const field = parsed.replyTo;
-  const values = field ? (Array.isArray(field) ? field : [field]).flatMap((f) => f.value) : [];
-  return extractEnvelopeAddresses(values.filter((v) => v.address));
-}
-
-function hasAttachmentParts(structure: any): boolean {
-  if (!structure) return false;
-  if (structure.disposition === 'attachment') return true;
-  if (structure.childNodes) {
-    return structure.childNodes.some((child: any) => hasAttachmentParts(child));
-  }
-  return false;
-}
-
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
+
+export function createImapClient(account: AccountRow): ImapFlow {
+  const client = new ImapFlow({
+    host: account.imap_host!,
+    port: account.imap_port || 993,
+    secure: (account.imap_port || 993) === 993,
+    auth: {
+      user: account.username || account.email,
+      pass: decrypt(account.password!),
+    },
+    logger: false,
+    connectionTimeout: 30000,
+    greetingTimeout: 15000,
+    socketTimeout: 60000,
+  });
+  // A dropped connection is emitted as 'error', which ends the process if nothing listens.
+  // The command in progress still rejects, so callers see the failure.
+  client.on('error', (err: Error) => console.warn('IMAP connection error:', err.message));
+  return client;
+}
 
 export class ImapService {
   private connections: Map<string, ImapFlow> = new Map();
@@ -110,20 +99,7 @@ export class ImapService {
       this.connections.delete(account.id);
     }
 
-    const client = new ImapFlow({
-      host: account.imap_host!,
-      port: account.imap_port || 993,
-      secure: (account.imap_port || 993) === 993,
-      auth: {
-        user: account.username || account.email,
-        pass: decrypt(account.password!),
-      },
-      logger: false,
-      connectionTimeout: 30000,
-      greetingTimeout: 15000,
-      socketTimeout: 60000,
-    });
-
+    const client = createImapClient(account);
     await client.connect();
     this.connections.set(account.id, client);
     this.touchIdle(account.id);
@@ -150,6 +126,7 @@ export class ImapService {
       VALUES (?, ?, ?, ?, ?, ?, ?, unixepoch())
       ON CONFLICT(account_id, path) DO UPDATE SET
         name = excluded.name,
+        type = excluded.type,
         flags = excluded.flags,
         last_sync = unixepoch()
       RETURNING *
@@ -192,21 +169,18 @@ export class ImapService {
     let synced = 0;
 
     try {
+      const status = client.mailbox;
+      if (status) checkUidValidity(folder, status.uidValidity);
       const lastMsg = db
         .prepare('SELECT MAX(uid) as max_uid FROM messages WHERE account_id = ? AND folder_id = ?')
         .get(account.id, folder.id) as { max_uid: number | null } | undefined;
-
       const lastUid = lastMsg?.max_uid || 0;
-      const status = client.mailbox;
 
-      if (!status || status.exists === 0) {
-        db.prepare('DELETE FROM messages WHERE account_id = ? AND folder_id = ?').run(
-          account.id,
-          folder.id,
-        );
-        db.prepare(
-          'UPDATE folders SET total_messages = 0, unread_messages = 0, last_sync = unixepoch() WHERE id = ?',
-        ).run(folder.id);
+      if (!status) return synced;
+      if (status.exists === 0) {
+        applyRemovals(folder, [], status.uidNext || Infinity);
+        updateFolderCounts(folder.id);
+        db.prepare('UPDATE folders SET last_sync = unixepoch() WHERE id = ?').run(folder.id);
         return synced;
       }
 
@@ -222,17 +196,9 @@ export class ImapService {
         }
       }
 
-      const insertMsg = db.prepare(`
-        INSERT OR IGNORE INTO messages (
-          id, account_id, folder_id, uid, message_id, in_reply_to,
-          from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to,
-          subject, date,
-          is_read, is_starred, is_draft, has_attachments, flags, size
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-
       const updateUid = db.prepare(
-        'UPDATE messages SET uid = ? WHERE folder_id = ? AND message_id = ? AND uid IS NULL',
+        `UPDATE OR IGNORE messages SET uid = ? WHERE id = (
+           SELECT id FROM messages WHERE folder_id = ? AND message_id = ? AND uid IS NULL LIMIT 1)`,
       );
 
       const checkExistingInFolder = db.prepare(
@@ -243,27 +209,27 @@ export class ImapService {
         'SELECT id, folder_id, uid FROM messages WHERE account_id = ? AND message_id = ?',
       );
 
-      const batchInsert = db.transaction((msgs: any[]) => {
+      const added: string[] = [];
+      const batchInsert = db.transaction((msgs: NewMessage[]) => {
         for (const m of msgs) {
-          const [, accountId, folderId, uid, messageId] = m;
-          if (messageId) {
-            const inFolder = checkExistingInFolder.get(folderId, messageId) as
+          if (m.messageId) {
+            const inFolder = checkExistingInFolder.get(folder.id, m.messageId) as
               { id: string } | undefined;
             if (inFolder) {
-              updateUid.run(uid, folderId, messageId);
+              updateUid.run(m.uid, folder.id, m.messageId);
               continue;
             }
-            const elsewhere = checkExistingInAccount.get(accountId, messageId) as
+            const elsewhere = checkExistingInAccount.get(account.id, m.messageId) as
               { id: string; folder_id: string; uid: number | null } | undefined;
             if (elsewhere && elsewhere.uid === null) {
               continue;
             }
           }
-          insertMsg.run(...m);
+          if (insertMessage(m)) added.push(m.id);
         }
       });
 
-      const batch: any[] = [];
+      const batch: NewMessage[] = [];
 
       try {
         for await (const msg of client.fetch(fetchRange, {
@@ -274,38 +240,9 @@ export class ImapService {
           bodyStructure: true,
         })) {
           try {
-            const env = msg.envelope;
-            if (!env) continue;
-
-            const flags = Array.from(msg.flags || []);
-            const isRead = flags.includes('\\Seen') ? 1 : 0;
-            const isStarred = flags.includes('\\Flagged') ? 1 : 0;
-            const isDraft = flags.includes('\\Draft') ? 1 : 0;
-            const attachments = hasAttachmentParts(msg.bodyStructure) ? 1 : 0;
-
-            batch.push([
-              uuid(),
-              account.id,
-              folder.id,
-              msg.uid,
-              env.messageId || null,
-              env.inReplyTo || null,
-              env.from?.[0]?.address || '',
-              env.from?.[0]?.name || '',
-              extractEnvelopeAddresses(env.to),
-              extractEnvelopeAddresses(env.cc),
-              extractEnvelopeAddresses(env.bcc),
-              extractEnvelopeAddresses(env.replyTo),
-              env.subject || '(no subject)',
-              env.date ? Math.floor(env.date.getTime() / 1000) : Math.floor(Date.now() / 1000),
-              isRead,
-              isStarred,
-              isDraft,
-              attachments,
-              JSON.stringify(flags),
-              msg.size || 0,
-            ]);
-
+            const message = toNewMessage(account, folder, msg);
+            if (!message) continue;
+            batch.push(message);
             synced++;
 
             if (batch.length >= 50) {
@@ -327,12 +264,11 @@ export class ImapService {
         batchInsert(batch);
       }
 
-      // Score unscored messages for spam
-      const unscored = db
-        .prepare(
-          "SELECT id, from_address, from_name, to_addresses, subject FROM messages WHERE account_id = ? AND folder_id = ? AND spam_score = 0 AND spam_signals = '[]'",
-        )
-        .all(account.id, folder.id) as {
+      // Score the new messages for spam
+      const forScoring = db.prepare(
+        'SELECT id, from_address, from_name, to_addresses, subject FROM messages WHERE id = ?',
+      );
+      const unscored = added.map((id) => forScoring.get(id)) as {
         id: string;
         from_address: string;
         from_name: string | null;
@@ -364,70 +300,20 @@ export class ImapService {
         })();
       }
 
-      // Reconcile: remove local messages whose UIDs no longer exist on server
-      const localUids = db
-        .prepare(
-          'SELECT uid FROM messages WHERE account_id = ? AND folder_id = ? AND uid IS NOT NULL',
-        )
-        .all(account.id, folder.id) as { uid: number }[];
-
-      if (localUids.length > 0 && localUids.length <= 5000) {
-        try {
-          const maxLocalUid = Math.max(...localUids.map((u) => u.uid));
-          const searchResult = await client.search({ uid: `1:${maxLocalUid}` }, { uid: true });
-          const serverUidSet = new Set(Array.isArray(searchResult) ? searchResult : []);
-          const removed: number[] = [];
-          for (const { uid } of localUids) {
-            if (!serverUidSet.has(uid)) {
-              removed.push(uid);
-            }
-          }
-          if (removed.length > 0) {
-            const placeholders = removed.map(() => '?').join(',');
-            db.prepare(
-              `DELETE FROM messages WHERE account_id = ? AND folder_id = ? AND uid IN (${placeholders})`,
-            ).run(account.id, folder.id, ...removed);
-          }
-        } catch {
-          // search may fail on some servers, skip reconciliation
-        }
+      // Reconcile: remove local messages whose UIDs no longer exist on the server. A failed
+      // search gives false, not an empty list, and must not count as "everything was deleted".
+      try {
+        const uidNext = status.uidNext || lastUid + 1;
+        const serverUids = await client.search({ all: true }, { uid: true });
+        if (Array.isArray(serverUids)) applyRemovals(folder, serverUids, uidNext);
+      } catch (err) {
+        console.warn('Could not check for deleted messages:', (err as Error).message);
       }
 
-      // Sync flag changes for locally-known UIDs only
-      if (lastUid > 0 && localUids.length > 0) {
-        try {
-          const uidList = localUids.map((u) => u.uid);
-          const maxUid = Math.max(...uidList);
-          for await (const msg of client.fetch(
-            { uid: `1:${maxUid}` },
-            { flags: true, uid: true },
-          )) {
-            const flags = Array.from(msg.flags || []);
-            const isRead = flags.includes('\\Seen') ? 1 : 0;
-            const isStarred = flags.includes('\\Flagged') ? 1 : 0;
-            db.prepare(
-              'UPDATE messages SET is_read = ?, is_starred = ?, flags = ? WHERE account_id = ? AND folder_id = ? AND uid = ?',
-            ).run(isRead, isStarred, JSON.stringify(flags), account.id, folder.id, msg.uid);
-          }
-        } catch {
-          // flag sync is best-effort
-        }
-      }
+      await this.syncFlags(client, folder, lastUid);
 
-      const counts = db
-        .prepare(
-          `
-        SELECT
-          COUNT(*) as total,
-          SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread
-        FROM messages WHERE folder_id = ?
-      `,
-        )
-        .get(folder.id) as { total: number; unread: number };
-
-      db.prepare(
-        'UPDATE folders SET total_messages = ?, unread_messages = ?, last_sync = unixepoch() WHERE id = ?',
-      ).run(counts.total, counts.unread, folder.id);
+      updateFolderCounts(folder.id);
+      db.prepare('UPDATE folders SET last_sync = unixepoch() WHERE id = ?').run(folder.id);
     } finally {
       lock.release();
     }
@@ -441,70 +327,89 @@ export class ImapService {
     return synced;
   }
 
+  /** Read and starred changes made elsewhere. Asks only for changes when the server can. */
+  private async syncFlags(client: ImapFlow, folder: FolderRow, lastUid: number): Promise<void> {
+    if (!lastUid || !client.mailbox) return;
+    const latest = client.mailbox.highestModseq;
+    const { highest_modseq: seen } = db
+      .prepare('SELECT highest_modseq FROM folders WHERE id = ?')
+      .get(folder.id) as { highest_modseq: string | null };
+    try {
+      const changes: (string | number)[][] = [];
+      for await (const msg of client.fetch(
+        `1:${lastUid}`,
+        { flags: true, uid: true },
+        { uid: true, ...(latest && seen ? { changedSince: BigInt(seen) } : {}) },
+      )) {
+        const flags = Array.from(msg.flags || []);
+        const values = [
+          flags.includes('\\Seen') ? 1 : 0,
+          flags.includes('\\Flagged') ? 1 : 0,
+          JSON.stringify(flags),
+        ];
+        changes.push([...values, folder.account_id, folder.id, msg.uid, ...values]);
+      }
+      const update = db.prepare(
+        `UPDATE messages SET is_read = ?, is_starred = ?, flags = ?
+         WHERE account_id = ? AND folder_id = ? AND uid = ?
+           AND (is_read IS NOT ? OR is_starred IS NOT ? OR flags IS NOT ?)`,
+      );
+      db.transaction(() => {
+        for (const change of changes) update.run(...change);
+        db.prepare('UPDATE folders SET highest_modseq = ? WHERE id = ?').run(
+          latest ? String(latest) : null,
+          folder.id,
+        );
+      })();
+    } catch {
+      // flag sync is best-effort
+    }
+  }
+
   async fetchMessageBody(
     account: AccountRow,
     folder: FolderRow,
     uid: number,
     dbId: string,
   ): Promise<void> {
+    const msg = await this.fetchFull(account, folder, uid);
+    if (!msg) return;
+    const row = db.prepare('SELECT message_id FROM messages WHERE id = ?').get(dbId) as
+      { message_id: string | null } | undefined;
+    if (!row) return;
+    if ((row.message_id || null) !== (msg.envelope?.messageId || null)) {
+      throw new Error('The server returned a different email. Sync the folder and try again.');
+    }
+    saveBody(dbId, await simpleParser(msg.source));
+  }
+
+  async fetchSource(account: AccountRow, folder: FolderRow, uid: number): Promise<Buffer | null> {
+    return (await this.fetchFull(account, folder, uid))?.source || null;
+  }
+
+  private async fetchFull(account: AccountRow, folder: FolderRow, uid: number) {
     const client = await this.connect(account);
-    const lock = await client.getMailboxLock(folder.path);
+    const lock = await this.openFolder(client, folder);
     try {
-      for await (const msg of client.fetch({ uid: `${uid}` }, { source: true, uid: true })) {
-        if (!msg.source) continue;
-        const parsed = await simpleParser(msg.source);
-        const rawHeaders = extractRawHeaders(parsed);
-        const refs = parsed.references
-          ? JSON.stringify(
-              Array.isArray(parsed.references) ? parsed.references : [parsed.references],
-            )
-          : null;
-
-        const hasAtts = parsed.attachments && parsed.attachments.length > 0;
-        db.prepare(
-          `UPDATE messages
-           SET body_text = ?, body_html = ?, snippet = ?,
-               raw_headers = ?, raw_source = ?, "references" = ?,
-               has_attachments = ?, reply_to = ?
-           WHERE id = ?`,
-        ).run(
-          parsed.text || null,
-          parsed.html || null,
-          makeSnippet(parsed.text),
-          rawHeaders || null,
-          msg.source.toString() || null,
-          refs,
-          hasAtts ? 1 : 0,
-          extractReplyTo(parsed),
-          dbId,
-        );
-
-        if (parsed.attachments && parsed.attachments.length > 0) {
-          db.prepare('DELETE FROM attachments WHERE message_id = ?').run(dbId);
-          const insertAtt = db.prepare(
-            'INSERT INTO attachments (id, message_id, filename, content_type, size, content_id, content) VALUES (?, ?, ?, ?, ?, ?, ?)',
-          );
-          const saveAtts = db.transaction(() => {
-            for (const att of parsed.attachments) {
-              insertAtt.run(
-                uuid(),
-                dbId,
-                att.filename || 'unnamed',
-                att.contentType || 'application/octet-stream',
-                att.size || (att.content ? att.content.length : 0),
-                att.cid || null,
-                att.content || null,
-              );
-            }
-          });
-          saveAtts();
-        }
-
-        return;
-      }
+      const query = { source: true, envelope: true };
+      const msg = await client.fetchOne(String(uid), query, { uid: true });
+      return msg && msg.source?.length ? { ...msg, source: msg.source } : null;
     } finally {
       lock.release();
     }
+  }
+
+  /** Opens a folder to act on stored UIDs. Refuses if the server has renumbered it since. */
+  private async openFolder(client: ImapFlow, folder: FolderRow) {
+    const lock = await client.getMailboxLock(folder.path);
+    const { uidvalidity } = (db
+      .prepare('SELECT uidvalidity FROM folders WHERE id = ?')
+      .get(folder.id) || { uidvalidity: null }) as { uidvalidity: string | null };
+    if (uidvalidity && client.mailbox && String(client.mailbox.uidValidity) !== uidvalidity) {
+      lock.release();
+      throw new Error('The server renumbered this folder. Sync it and try again.');
+    }
+    return lock;
   }
 
   async setFlags(
@@ -514,7 +419,7 @@ export class ImapService {
     flags: { read?: boolean; starred?: boolean },
   ): Promise<void> {
     const client = await this.connect(account);
-    const lock = await client.getMailboxLock(folder.path);
+    const lock = await this.openFolder(client, folder);
     try {
       if (flags.read !== undefined) {
         if (flags.read) {
@@ -542,7 +447,7 @@ export class ImapService {
     toFolderPath: string,
   ): Promise<void> {
     const client = await this.connect(account);
-    const lock = await client.getMailboxLock(fromFolder.path);
+    const lock = await this.openFolder(client, fromFolder);
     try {
       await client.messageMove({ uid: uid.toString() }, toFolderPath, { uid: true });
     } finally {
@@ -552,7 +457,7 @@ export class ImapService {
 
   async deleteMessage(account: AccountRow, folder: FolderRow, uid: number): Promise<void> {
     const client = await this.connect(account);
-    const lock = await client.getMailboxLock(folder.path);
+    const lock = await this.openFolder(client, folder);
     try {
       await client.messageFlagsAdd({ uid: uid.toString() }, ['\\Deleted'], { uid: true });
       await client.messageDelete({ uid: uid.toString() }, { uid: true });
@@ -615,52 +520,18 @@ export class ImapService {
       }
       if (!needed.length) return 0;
 
-      const insertMsg = db.prepare(`
-        INSERT OR IGNORE INTO messages (
-          id, account_id, folder_id, uid, message_id, in_reply_to,
-          from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to,
-          subject, date,
-          is_read, is_starred, is_draft, has_attachments, flags, size
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-
-      const batch: any[] = [];
+      const batch: NewMessage[] = [];
       for await (const msg of client.fetch(
         { uid: needed.join(',') },
         { envelope: true, flags: true, uid: true, size: true, bodyStructure: true },
       )) {
-        const env = msg.envelope;
-        if (!env) continue;
-        const flags = Array.from(msg.flags || []);
-        batch.push([
-          uuid(),
-          account.id,
-          folder.id,
-          msg.uid,
-          env.messageId || null,
-          env.inReplyTo || null,
-          env.from?.[0]?.address || '',
-          env.from?.[0]?.name || '',
-          extractEnvelopeAddresses(env.to),
-          extractEnvelopeAddresses(env.cc),
-          extractEnvelopeAddresses(env.bcc),
-          extractEnvelopeAddresses(env.replyTo),
-          env.subject || '(no subject)',
-          env.date ? Math.floor(env.date.getTime() / 1000) : Math.floor(Date.now() / 1000),
-          flags.includes('\\Seen') ? 1 : 0,
-          flags.includes('\\Flagged') ? 1 : 0,
-          flags.includes('\\Draft') ? 1 : 0,
-          hasAttachmentParts(msg.bodyStructure) ? 1 : 0,
-          JSON.stringify(flags),
-          msg.size || 0,
-        ]);
+        const message = toNewMessage(account, folder, msg);
+        if (message) batch.push(message);
       }
 
-      if (batch.length > 0) {
-        db.transaction(() => {
-          for (const m of batch) insertMsg.run(...m);
-        })();
-      }
+      db.transaction(() => {
+        for (const m of batch) insertMessage(m);
+      })();
       return batch.length;
     } finally {
       lock.release();

@@ -31,6 +31,7 @@ for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
 }
 db.pragma('foreign_keys = ON');
 db.pragma('synchronous = NORMAL');
+db.pragma('cache_size = -65536'); // 64 MB: every page read from disk is also decrypted
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS accounts (
@@ -113,7 +114,8 @@ db.exec(`
     VALUES ('delete', old.rowid, old.subject, old.from_name, old.from_address, old.body_text);
   END;
 
-  CREATE TRIGGER IF NOT EXISTS messages_au AFTER UPDATE ON messages BEGIN
+  CREATE TRIGGER IF NOT EXISTS messages_au
+  AFTER UPDATE OF subject, from_name, from_address, body_text ON messages BEGIN
     INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_address, body_text)
     VALUES ('delete', old.rowid, old.subject, old.from_name, old.from_address, old.body_text);
     INSERT INTO messages_fts(rowid, subject, from_name, from_address, body_text)
@@ -165,6 +167,54 @@ try {
   // Column already exists
 }
 
+// Migration: offline download. server_total is the folder's size when last checked.
+for (const column of ['uidvalidity TEXT', 'highest_modseq TEXT', 'server_total INTEGER']) {
+  try {
+    db.exec(`ALTER TABLE folders ADD COLUMN ${column}`);
+  } catch {
+    // Column already exists
+  }
+}
+db.exec(`
+  CREATE TABLE IF NOT EXISTS held_removals (
+    message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_held_folder ON held_removals(folder_id);
+`);
+
+// Lists and counts are answered from these indexes alone. Columns after the body text sit
+// behind it in each row, so reading one from the table means reading the whole email.
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_messages_folder_list
+    ON messages(folder_id, thread_id, date, is_read, is_starred, id);
+  CREATE INDEX IF NOT EXISTS idx_messages_account_list
+    ON messages(account_id, thread_id, folder_id, date, is_read, is_starred, id, message_id, subject, in_reply_to);
+  CREATE INDEX IF NOT EXISTS idx_messages_reply ON messages(in_reply_to, account_id, thread_id);
+  CREATE INDEX IF NOT EXISTS idx_messages_from ON messages(from_address, from_name, date);
+  CREATE INDEX IF NOT EXISTS idx_messages_recipients ON messages(date, to_addresses, cc_addresses);
+  CREATE INDEX IF NOT EXISTS idx_messages_no_body ON messages(folder_id, uid) WHERE snippet IS NULL;
+`);
+
+// Migration: a read or starred change must not rewrite the email's search index entry
+const updateTrigger = db
+  .prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_au'")
+  .get() as { sql: string } | undefined;
+if (updateTrigger && !/UPDATE\s+OF/i.test(updateTrigger.sql)) {
+  db.transaction(() => {
+    db.exec(`
+      DROP TRIGGER messages_au;
+      CREATE TRIGGER messages_au
+      AFTER UPDATE OF subject, from_name, from_address, body_text ON messages BEGIN
+        INSERT INTO messages_fts(messages_fts, rowid, subject, from_name, from_address, body_text)
+        VALUES ('delete', old.rowid, old.subject, old.from_name, old.from_address, old.body_text);
+        INSERT INTO messages_fts(rowid, subject, from_name, from_address, body_text)
+        VALUES (new.rowid, new.subject, new.from_name, new.from_address, new.body_text);
+      END;
+    `);
+  })();
+}
+
 // One-time reset: re-score all messages with updated brand detection logic
 const spamV2 = db.prepare("SELECT value FROM settings WHERE key = 'spam_v2_reset'").get() as
   { value: string } | undefined;
@@ -197,10 +247,18 @@ export function assignThreadIds(accountId: string): void {
 
   const threaded = db
     .prepare(
-      'SELECT message_id, thread_id, subject FROM messages WHERE account_id = ? AND thread_id IS NOT NULL',
+      // The order matters: the last thread with a subject is the one replies join.
+      'SELECT message_id, thread_id, subject FROM messages WHERE account_id = ? AND thread_id IS NOT NULL ORDER BY rowid',
     )
     .all(accountId) as { message_id: string | null; thread_id: string; subject: string }[];
 
+  // Threads found to be the same one. Following this is cheaper than rewriting the maps below.
+  const mergedInto = new Map<string, string>();
+  const current = (id: string | undefined): string | null => {
+    let threadId = id;
+    while (threadId && mergedInto.has(threadId)) threadId = mergedInto.get(threadId);
+    return threadId || null;
+  };
   const msgIdToThread = new Map<string, string>();
   const subjectToThread = new Map<string, string>();
 
@@ -215,19 +273,23 @@ export function assignThreadIds(accountId: string): void {
     'UPDATE messages SET thread_id = ? WHERE thread_id = ? AND account_id = ?',
   );
 
+  const findOrphans = db.prepare(
+    'SELECT DISTINCT thread_id FROM messages WHERE in_reply_to = ? AND account_id = ? AND thread_id IS NOT NULL AND thread_id != ?',
+  );
+
   db.transaction(() => {
     for (const msg of unthreaded) {
       let threadId: string | null = null;
 
       if (msg.in_reply_to) {
-        threadId = msgIdToThread.get(msg.in_reply_to) || null;
+        threadId = current(msgIdToThread.get(msg.in_reply_to));
       }
 
       if (!threadId) {
         const isReply = /^\s*(Re|Fwd|Fw)\s*:/i.test(msg.subject) || !!msg.in_reply_to;
         if (isReply) {
           const norm = normalizeSubject(msg.subject);
-          if (norm) threadId = subjectToThread.get(norm) || null;
+          if (norm) threadId = current(subjectToThread.get(norm));
         }
       }
 
@@ -240,20 +302,13 @@ export function assignThreadIds(accountId: string): void {
       if (norm && !subjectToThread.has(norm)) subjectToThread.set(norm, threadId);
 
       if (msg.message_id) {
-        const orphans = db
-          .prepare(
-            'SELECT DISTINCT thread_id FROM messages WHERE in_reply_to = ? AND account_id = ? AND thread_id IS NOT NULL AND thread_id != ?',
-          )
-          .all(msg.message_id, accountId, threadId) as { thread_id: string }[];
-
+        const orphans = findOrphans.all(msg.message_id, accountId, threadId) as {
+          thread_id: string;
+        }[];
         for (const orphan of orphans) {
           mergeStmt.run(threadId, orphan.thread_id, accountId);
-          for (const [key, tid] of msgIdToThread) {
-            if (tid === orphan.thread_id) msgIdToThread.set(key, threadId);
-          }
-          for (const [key, tid] of subjectToThread) {
-            if (tid === orphan.thread_id) subjectToThread.set(key, threadId);
-          }
+          mergedInto.delete(threadId); // it is the surviving thread, so nothing can loop
+          mergedInto.set(orphan.thread_id, threadId);
         }
       }
     }
@@ -294,6 +349,9 @@ export interface FolderRow {
   total_messages: number;
   unread_messages: number;
   last_sync: number | null;
+  uidvalidity: string | null;
+  highest_modseq: string | null;
+  server_total: number | null;
 }
 
 export interface MessageRow {

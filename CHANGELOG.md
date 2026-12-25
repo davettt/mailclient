@@ -7,6 +7,11 @@
 - Optional encryption of the whole mail database, including the search index, in SQLCipher 4 format. Off by default; turned on with `DB_ENCRYPTION=on` after converting. The key is kept in the macOS login Keychain, or supplied as `DB_KEY` on other systems. The app stops with a message if the key is missing or wrong, or if the database is unexpectedly readable, and never starts with an empty database instead
 - `npm run db -- <command>`: create, check and import the key, encrypt the database, back it up, check a backup with only the recovery key, and restore. Converting compares every table with the original and keeps the original file
 - Tests for encryption, backup and restore on made-up mail (`npm run test:unit`)
+- Offline Mail sidebar view downloads every email and attachment from all folders except Trash, Spam, Drafts and Starred, for reading without a connection. Off until Start download is pressed; read-only on the server, newest first, resumes after a restart, checks hourly for new mail, pauses below 5 GB free disk space, and shows progress per account
+- Offline Mail lists only All Mail for Gmail accounts, as other Gmail folders repeat its messages
+- Deletion guard: when more than 50 emails and more than 5% of a folder disappear from the server at once, they are kept until the user chooses to keep or remove them
+- Automatic encrypted backups when `DB_ENCRYPTION=on`: daily in `DATA_DIR/backups/daily` (7 kept), and weekly to the folder named by `BACKUP_DIR` (e.g. an external drive), where nothing is ever deleted
+- Tests for offline download against a fake IMAP server (`tests/fake-imap.js`, `npm run test:unit`)
 
 ### Fixed
 
@@ -16,6 +21,15 @@
 - Top toolbar icon buttons in the message view, message list header, and compose header now display instant hover tooltips and hover feedback
 - Images embedded in an email now load in the HTML view; the default `Cross-Origin-Resource-Policy` header was blocking them inside the sandboxed frame
 - Date and time formatting in the message list and message header now uses the browser's locale instead of a hardcoded `en-US` locale
+- A failed server search during a sync was treated as an empty folder and removed the local copies of its emails
+- Server-side deletions are now detected in folders with more than 5,000 emails
+- A folder renumbered by the server (UIDVALIDITY change) no longer mixes up emails
+- A dropped IMAP connection no longer risks stopping the app
+- An email's body and attachments are saved together or not at all
+- A second Sent or Archive folder is shown when both hold mail
+- Folders are treated as Drafts, Trash, Spam, Sent or Archive only by the server's own flag or their whole name, so a folder such as "Draft contracts" is an ordinary folder
+- Opening, flagging, moving or deleting an email stops with an error if the server has renumbered the folder since the last sync, instead of possibly acting on a different email
+- Keyboard shortcuts no longer act on the email behind the Trusted Senders dialog
 
 ### Security
 
@@ -39,6 +53,11 @@
 - `.husky/pre-commit` synced with the shared build-policy template
 - `.husky/pre-commit`, `.github/dependabot.yml`, and dependency check scripts in `package.json` synced with the shared build-policy templates
 - `better-sqlite3` replaced by `better-sqlite3-multiple-ciphers` 13.2.0, the same library with SQLCipher support
+- Message lists, search and contacts read from indexes instead of loading whole emails (much faster on large mailboxes); the first start after upgrading builds the indexes
+- Conversation threading is much faster on large mailboxes
+- The raw source of newly downloaded emails is no longer stored (it doubled the space); View source fetches it from the server
+- Backups are taken from an instant APFS copy, so the app is locked only for a moment
+- pm2 memory limit raised from 500 MB to 1 GB, as a 41 MB email needs about 700 MB while stored
 
 ## [0.4.5] - 2026-10-16
 

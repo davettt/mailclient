@@ -2,7 +2,8 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { simpleParser } from 'mailparser';
 import db, { AccountRow, AttachmentRow, FolderRow, MessageRow } from '../db/database';
-import { imapService, extractReplyTo } from '../services/imap';
+import { imapService } from '../services/imap';
+import { extractReplyTo, updateFolderCounts } from '../services/mailStore';
 import { smtpService } from '../services/smtp';
 import { mediaKey } from '../utils/apiAuth';
 import { scoreSpam, SIGNAL_LABELS } from '../utils/spamCheck';
@@ -47,21 +48,15 @@ const updateSchema = z.object({
 
 function recalcFolderCounts(folderIds: (string | null | undefined)[]) {
   const uniqueIds = Array.from(new Set(folderIds.filter((id): id is string => Boolean(id))));
-  for (const fid of uniqueIds) {
-    const counts = db
-      .prepare(
-        `SELECT COUNT(*) as total, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread
-         FROM messages WHERE folder_id = ?`,
-      )
-      .get(fid) as { total: number; unread: number | null };
-    db.prepare('UPDATE folders SET total_messages = ?, unread_messages = ? WHERE id = ?').run(
-      counts.total,
-      counts.unread || 0,
-      fid,
-    );
-  }
+  uniqueIds.forEach(updateFolderCounts);
 }
 
+const LIST_COLS = `m.id, m.account_id, m.folder_id, m.from_address, m.from_name,
+  m.to_addresses, m.subject, m.date, m.snippet,
+  m.is_read, m.is_starred, m.is_draft, m.has_attachments, m.spam_score`;
+
+// The list queries pick a page of rows from an index first, then read only those emails.
+// CROSS JOIN keeps SQLite to that order; otherwise it may read every email instead.
 router.get('/folder/:folderId', (req: Request, res: Response) => {
   const { folderId } = req.params;
   const requestedPage = parseInt(req.query.page as string) || 1;
@@ -79,39 +74,27 @@ router.get('/folder/:folderId', (req: Request, res: Response) => {
   const messages = db
     .prepare(
       `
-    WITH folder_account AS (
-      SELECT account_id FROM folders WHERE id = ? LIMIT 1
+    WITH ranked AS (
+      SELECT rowid AS rid, date, COALESCE(thread_id, id) AS tid,
+        ROW_NUMBER() OVER (
+          PARTITION BY COALESCE(thread_id, id) ORDER BY date DESC, rowid DESC
+        ) AS rn
+      FROM messages WHERE folder_id = ?
     ),
-    thread_stats AS (
-      SELECT COALESCE(thread_id, id) as tid,
-        COUNT(*) as thread_count,
-        SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as thread_unread
-      FROM messages
-      WHERE account_id = (SELECT account_id FROM folder_account)
-      GROUP BY COALESCE(thread_id, id)
-    ),
-    ranked AS (
-      SELECT m.*, ROW_NUMBER() OVER (
-        PARTITION BY COALESCE(m.thread_id, m.id)
-        ORDER BY m.date DESC, m.rowid DESC
-      ) as rn
-      FROM messages m
-      WHERE m.folder_id = ?
+    page AS (
+      SELECT rid, tid FROM ranked WHERE rn = 1 ORDER BY date DESC, rid DESC LIMIT ? OFFSET ?
     )
-    SELECT r.id, r.account_id, r.folder_id, r.from_address, r.from_name,
-           r.to_addresses, r.subject, r.date, r.snippet,
-           r.is_read, r.is_starred, r.is_draft, r.has_attachments,
-           r.spam_score,
-           COALESCE(r.thread_id, r.id) as thread_id,
-           ts.thread_count, ts.thread_unread
-    FROM ranked r
-    JOIN thread_stats ts ON COALESCE(r.thread_id, r.id) = ts.tid
-    WHERE r.rn = 1
-    ORDER BY r.date DESC
-    LIMIT ? OFFSET ?
+    SELECT ${LIST_COLS}, p.tid AS thread_id,
+           MAX(1, (SELECT COUNT(*) FROM messages t
+             WHERE t.account_id = m.account_id AND t.thread_id = p.tid)) AS thread_count,
+           (SELECT COUNT(*) FROM messages t
+             WHERE t.account_id = m.account_id AND t.thread_id = p.tid AND t.is_read = 0
+           ) AS thread_unread
+    FROM page p CROSS JOIN messages m ON m.rowid = p.rid
+    ORDER BY m.date DESC, m.rowid DESC
   `,
     )
-    .all(folderId, folderId, limit, offset);
+    .all(folderId, limit, offset);
 
   res.json({
     messages,
@@ -146,16 +129,14 @@ router.get('/account/:accountId', (req: Request, res: Response) => {
   const messages = db
     .prepare(
       `
-    SELECT m.id, m.account_id, m.folder_id, m.from_address, m.from_name,
-           m.to_addresses, m.subject, m.date, m.snippet,
-           m.is_read, m.is_starred, m.is_draft, m.has_attachments,
-           m.spam_score,
-           f.name as folder_name, f.type as folder_type
-    FROM messages m
+    WITH page AS (
+      SELECT m.rowid AS rid FROM messages m ${where}
+      ORDER BY m.date DESC, m.rowid DESC LIMIT ? OFFSET ?
+    )
+    SELECT ${LIST_COLS}, f.name as folder_name, f.type as folder_type
+    FROM page p CROSS JOIN messages m ON m.rowid = p.rid
     JOIN folders f ON m.folder_id = f.id
-    ${where}
-    ORDER BY m.date DESC
-    LIMIT ? OFFSET ?
+    ORDER BY m.date DESC, m.rowid DESC
   `,
     )
     .all(...params, limit, offset);
@@ -196,39 +177,28 @@ router.get('/unified', (req: Request, res: Response) => {
     .prepare(
       `
     WITH inbox_msgs AS (
-      SELECT m.*, m.rowid as _rowid, f.name as folder_name, f.type as folder_type,
-             a.name as account_name, a.email as account_email
-      FROM messages m
-      JOIN folders f ON m.folder_id = f.id
-      JOIN accounts a ON m.account_id = a.id
+      SELECT m.rowid AS rid, m.date, m.is_read, COALESCE(m.thread_id, m.id) AS tid
+      FROM messages m JOIN folders f ON m.folder_id = f.id
       WHERE f.type = 'inbox'${filterClause}
     ),
-    thread_stats AS (
-      SELECT COALESCE(thread_id, id) as tid,
-        COUNT(*) as thread_count,
-        SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as thread_unread
-      FROM inbox_msgs
-      GROUP BY COALESCE(thread_id, id)
-    ),
     ranked AS (
-      SELECT im.*, ROW_NUMBER() OVER (
-        PARTITION BY COALESCE(im.thread_id, im.id)
-        ORDER BY im.date DESC, im._rowid DESC
-      ) as rn
-      FROM inbox_msgs im
+      SELECT rid, tid, date,
+        ROW_NUMBER() OVER (PARTITION BY tid ORDER BY date DESC, rid DESC) AS rn,
+        COUNT(*) OVER (PARTITION BY tid) AS thread_count,
+        SUM(is_read = 0) OVER (PARTITION BY tid) AS thread_unread
+      FROM inbox_msgs
+    ),
+    page AS (
+      SELECT * FROM ranked WHERE rn = 1 ORDER BY date DESC, rid DESC LIMIT ? OFFSET ?
     )
-    SELECT r.id, r.account_id, r.folder_id, r.from_address, r.from_name,
-           r.to_addresses, r.subject, r.date, r.snippet,
-           r.is_read, r.is_starred, r.is_draft, r.has_attachments,
-           r.spam_score,
-           r.folder_name, r.folder_type, r.account_name, r.account_email,
-           COALESCE(r.thread_id, r.id) as thread_id,
-           ts.thread_count, ts.thread_unread
-    FROM ranked r
-    JOIN thread_stats ts ON COALESCE(r.thread_id, r.id) = ts.tid
-    WHERE r.rn = 1
-    ORDER BY r.date DESC
-    LIMIT ? OFFSET ?
+    SELECT ${LIST_COLS},
+           f.name as folder_name, f.type as folder_type,
+           a.name as account_name, a.email as account_email,
+           p.tid AS thread_id, p.thread_count, p.thread_unread
+    FROM page p CROSS JOIN messages m ON m.rowid = p.rid
+    JOIN folders f ON m.folder_id = f.id
+    JOIN accounts a ON m.account_id = a.id
+    ORDER BY m.date DESC, m.rowid DESC
   `,
     )
     .all(limit, offset);
@@ -595,7 +565,8 @@ router.get('/:id/headers', async (req: Request, res: Response) => {
     return;
   }
 
-  if (message.raw_headers === null && message.uid) {
+  let { raw_headers: headers, raw_source: source } = message;
+  if (source === null && message.uid) {
     try {
       const account = db
         .prepare('SELECT * FROM accounts WHERE id = ?')
@@ -603,18 +574,17 @@ router.get('/:id/headers', async (req: Request, res: Response) => {
       const folder = db
         .prepare('SELECT * FROM folders WHERE id = ?')
         .get(message.folder_id) as FolderRow;
-      await imapService.fetchMessageBody(account, folder, message.uid, message.id);
-      const updated = db
-        .prepare('SELECT raw_headers, raw_source FROM messages WHERE id = ?')
-        .get(message.id) as { raw_headers: string | null; raw_source: string | null };
-      res.json({ headers: updated.raw_headers, source: updated.raw_source });
-      return;
+      const raw = await imapService.fetchSource(account, folder, message.uid);
+      if (raw) {
+        source = raw.toString();
+        headers ??= source.split(/\r?\n\r?\n/, 1)[0];
+      }
     } catch (err) {
-      console.error('Failed to fetch message headers:', err);
+      console.error('Failed to fetch message source:', err);
     }
   }
 
-  res.json({ headers: message.raw_headers, source: message.raw_source });
+  res.json({ headers, source });
 });
 
 router.patch('/:id', async (req: Request, res: Response) => {
@@ -1030,59 +1000,34 @@ const searchLocalFts = (accountId: string, safeQuery: string, rawQuery: string) 
   db
     .prepare(
       `
-    WITH matching AS (
-      SELECT m.*, f.name as folder_name, f.type as folder_type,
-        CASE WHEN f.name LIKE ? COLLATE NOCASE THEN 1 ELSE 0 END as folder_match,
-        ROW_NUMBER() OVER (
-          PARTITION BY COALESCE(m.thread_id, m.id)
-          ORDER BY m.date DESC, m.rowid DESC
-        ) as rn
-      FROM messages m
-      JOIN folders f ON m.folder_id = f.id
-      WHERE m.account_id = ?
-        AND f.type NOT IN ('trash', 'spam')
-        AND (
-          m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
-          OR f.name LIKE ? COLLATE NOCASE
-        )
+    WITH hits AS (
+      SELECT rowid AS rid FROM messages_fts WHERE messages_fts MATCH ?
+      UNION
+      SELECT m.rowid FROM messages m JOIN folders f ON m.folder_id = f.id
+      WHERE m.account_id = ? AND f.name LIKE ? COLLATE NOCASE
     ),
-    thread_stats AS (
-      SELECT COALESCE(m.thread_id, m.id) as tid,
-        COUNT(*) as thread_count,
-        SUM(CASE WHEN m.is_read = 0 THEN 1 ELSE 0 END) as thread_unread
-      FROM messages m
-      JOIN folders f ON m.folder_id = f.id
-      WHERE m.account_id = ?
-        AND f.type NOT IN ('trash', 'spam')
-        AND (
-          m.rowid IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)
-          OR f.name LIKE ? COLLATE NOCASE
-        )
-      GROUP BY COALESCE(m.thread_id, m.id)
+    ranked AS (
+      SELECT m.rowid AS rid, m.date, m.folder_id, COALESCE(m.thread_id, m.id) AS tid,
+        ROW_NUMBER() OVER (
+          PARTITION BY COALESCE(m.thread_id, m.id) ORDER BY m.date DESC, m.rowid DESC
+        ) AS rn,
+        COUNT(*) OVER (PARTITION BY COALESCE(m.thread_id, m.id)) AS thread_count,
+        SUM(m.is_read = 0) OVER (PARTITION BY COALESCE(m.thread_id, m.id)) AS thread_unread
+      FROM messages m INDEXED BY idx_messages_account_list JOIN folders f ON m.folder_id = f.id
+      WHERE m.account_id = ? AND f.type NOT IN ('trash', 'spam')
+        AND +m.rowid IN (SELECT rid FROM hits)
+    ),
+    page AS (
+      SELECT r.*, f.name AS folder_name, f.name LIKE ? COLLATE NOCASE AS folder_match
+      FROM ranked r JOIN folders f ON f.id = r.folder_id
+      WHERE r.rn = 1 ORDER BY folder_match DESC, r.date DESC, r.rid DESC LIMIT 200
     )
-    SELECT r.id, r.account_id, r.folder_id, r.from_address, r.from_name,
-           r.to_addresses, r.subject, r.date, r.snippet,
-           r.is_read, r.is_starred, r.has_attachments,
-           r.spam_score,
-           r.folder_name,
-           COALESCE(r.thread_id, r.id) as thread_id,
-           ts.thread_count, ts.thread_unread
-    FROM matching r
-    JOIN thread_stats ts ON COALESCE(r.thread_id, r.id) = ts.tid
-    WHERE r.rn = 1
-    ORDER BY r.folder_match DESC, r.date DESC
-    LIMIT 200
+    SELECT ${LIST_COLS}, p.folder_name, p.tid AS thread_id, p.thread_count, p.thread_unread
+    FROM page p CROSS JOIN messages m ON m.rowid = p.rid
+    ORDER BY p.folder_match DESC, m.date DESC, m.rowid DESC
   `,
     )
-    .all(
-      `%${rawQuery}%`,
-      accountId,
-      safeQuery + '*',
-      `%${rawQuery}%`,
-      accountId,
-      safeQuery + '*',
-      `%${rawQuery}%`,
-    );
+    .all(safeQuery + '*', accountId, `%${rawQuery}%`, accountId, `%${rawQuery}%`);
 
 router.get('/search/:accountId', async (req: Request, res: Response) => {
   const { accountId } = req.params;
