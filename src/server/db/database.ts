@@ -1,6 +1,7 @@
 import path from 'path';
 import fs from 'fs';
-import Database, { Database as DatabaseType } from 'better-sqlite3';
+import type { Database as DatabaseType } from 'better-sqlite3-multiple-ciphers';
+import { openMailDatabase } from './cipher';
 
 const DATA_DIR = process.env.DATA_DIR || './local_data';
 if (!fs.existsSync(DATA_DIR)) {
@@ -11,7 +12,16 @@ if (!fs.existsSync(DATA_DIR)) {
 }
 
 const dbPath = path.join(DATA_DIR, 'mail.db');
-const db: DatabaseType = new Database(dbPath);
+
+function openOrExit(): DatabaseType {
+  try {
+    return openMailDatabase(dbPath);
+  } catch (err) {
+    console.error(`FATAL: ${(err as Error).message}`);
+    process.exit(1);
+  }
+}
+const db: DatabaseType = openOrExit();
 
 db.pragma('journal_mode = WAL');
 // Mail is readable by this user account only. SQLite gives new -wal and -shm files the

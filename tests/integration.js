@@ -8,7 +8,7 @@ const http = require('http');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const Database = require('better-sqlite3');
+const Database = require('better-sqlite3-multiple-ciphers');
 
 const FAKE_ID = '00000000-0000-0000-0000-000000000000';
 

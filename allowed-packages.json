@@ -41,13 +41,6 @@
     "versions": 494,
     "verified": "2026-07-17"
   },
-  "@types/better-sqlite3": {
-    "repo": "https://github.com/DefinitelyTyped/DefinitelyTyped",
-    "publisher": "types",
-    "weeklyDownloads": 3418773,
-    "versions": 33,
-    "verified": "2026-07-17"
-  },
   "@types/cors": {
     "repo": "https://github.com/DefinitelyTyped/DefinitelyTyped",
     "publisher": "types",
@@ -127,12 +120,30 @@
     "versions": 84,
     "verified": "2026-07-17"
   },
-  "better-sqlite3": {
-    "repo": "git://github.com/WiseLibs/better-sqlite3",
-    "publisher": "joshuawise",
-    "weeklyDownloads": 7669995,
-    "versions": 155,
-    "verified": "2026-07-17"
+  "better-sqlite3-multiple-ciphers": {
+    "repo": "git://github.com/m4heshd/better-sqlite3-multiple-ciphers",
+    "publisher": "m4heshd",
+    "weeklyDownloads": 303460,
+    "versions": 84,
+    "verified": "2026-12-25",
+    "lastPublished": "2026-11-16",
+    "repoArchived": false,
+    "repoMatch": "match",
+    "provenance": true,
+    "maintenance": "maintained",
+    "successor": null,
+    "socket": {
+      "checked": "2026-12-25",
+      "status": "scored",
+      "version": "13.2.0",
+      "supplyChain": 99,
+      "vulnerability": 100,
+      "deepSupplyChain": 99,
+      "deepVulnerability": 100,
+      "alerts": [],
+      "flagged": false
+    },
+    "notes": "better-sqlite3 with SQLCipher support, for encrypting the mail database. Single maintainer."
   },
   "concurrently": {
     "repo": "https://github.com/open-cli-tools/concurrently",

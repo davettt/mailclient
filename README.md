@@ -33,6 +33,7 @@ src/
 ├── server/
 │   ├── index.ts              # Express server entry point
 │   ├── db/
+│   │   ├── cipher.ts         # Database key, SQLCipher open, encryption checks
 │   │   └── database.ts       # SQLite schema + typed helpers
 │   ├── services/
 │   │   ├── imap.ts           # IMAP connection pool, sync, flag management
@@ -60,6 +61,8 @@ src/
 │   │   └── AddAccount.tsx    # IMAP account setup form
 │   └── styles/
 │       └── global.css        # CSS variables, dark/light themes, animations
+scripts/
+└── db.js                     # Key, encrypt, backup, check and restore (npm run db)
 ```
 
 ## Setup
@@ -83,6 +86,8 @@ PORT=3200
 HOST=127.0.0.1   # Optional. Bind address (defaults to 127.0.0.1, local only)
 DATA_DIR=/Users/yourname/.mailclient-data   # Absolute path OUTSIDE cloud-synced folders
 ENCRYPTION_KEY=   # Required. Generate: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+DB_ENCRYPTION=off # Optional. "on" requires an encrypted mail.db (default: off). See below
+DB_KEY=           # Optional. 64 hex characters; only where there is no macOS Keychain
 ```
 
 > **Important:** Do not store the SQLite database inside a cloud-synced directory (Tresorit, Dropbox, iCloud Drive, etc.). Cloud sync can corrupt SQLite WAL files mid-transaction. Use an absolute path to a local-only directory like `~/.mailclient-data/`.
@@ -129,6 +134,41 @@ Every API request except `/api/health` needs a per-install access token. The ser
 Each browser remembers the token, and `localhost` and `127.0.0.1` count as separate sites. Other local tools send it as `Authorization: Bearer <token>`. To replace it, delete the file and restart the server.
 
 > **Limit:** The token stops websites, other user accounts, and programs that can reach the port but not your files. It does not stop malware running as your own user.
+
+## Encrypting the mail database (optional)
+
+Encryption is off by default. `npm run db -- encrypt` encrypts the whole `mail.db` file, including the search index, in the SQLCipher 4 format, so copies and backups of the file cannot be read without the key. It does not stop software running as your own user, which can ask the Keychain for the key.
+
+The key lives in the macOS login Keychain. On other systems, supply it as `DB_KEY` in the environment (64 hex characters).
+
+Set-up:
+
+1. `npm run build`
+2. `npm run db -- key-create` creates the key and copies it to the clipboard. Save it as a recovery key somewhere other than this computer. Without it, a lost computer means backups cannot be read.
+3. `npm run db -- key-check` confirms the saved copy matches the Keychain.
+4. `npm run pm2:stop`, and quit any other programs using the database.
+5. `npm run db -- encrypt`
+6. Set `DB_ENCRYPTION=on` in `.env`, then start the app.
+
+`encrypt` keeps the readable original as `mail.db.unencrypted-<date>` in `DATA_DIR`. Delete it yourself once you are sure everything works. Older backups made before this stay readable.
+
+With `DB_ENCRYPTION=on`, the app refuses to start if the database is readable, missing or empty, or if the key is missing or wrong. It never creates a new database in its place. Any value other than `on` or `off` is an error. Restart other programs that read the database after encrypting or restoring it.
+
+Run these commands in a terminal, because the key prompt is hidden:
+
+| Command           | Purpose                                                                        |
+| ----------------- | ------------------------------------------------------------------------------ |
+| `key-create`      | Create the key, store it in the Keychain and copy it to the clipboard          |
+| `key-check`       | Check a saved recovery key against the Keychain                                |
+| `key-import`      | Store a recovery key in this Mac's Keychain                                    |
+| `encrypt`         | Encrypt `mail.db`. The original is renamed, never deleted                      |
+| `backup [folder]` | Write an encrypted backup (default: `DATA_DIR/backups/manual`)                 |
+| `check <file>`    | Open a backup using a recovery key you type in                                 |
+| `restore <file>`  | Replace `mail.db` with a backup. A copy of the current database is saved first |
+
+Each command is run as `npm run db -- <command>`.
+
+**New computer:** install the app, run `npm run db -- key-import` and paste the recovery key, run `npm run db -- restore <file>` with a backup, then set `DB_ENCRYPTION=on` in `.env`.
 
 ## Adding an account
 

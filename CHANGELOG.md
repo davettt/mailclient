@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Optional encryption of the whole mail database, including the search index, in SQLCipher 4 format. Off by default; turned on with `DB_ENCRYPTION=on` after converting. The key is kept in the macOS login Keychain, or supplied as `DB_KEY` on other systems. The app stops with a message if the key is missing or wrong, or if the database is unexpectedly readable, and never starts with an empty database instead
+- `npm run db -- <command>`: create, check and import the key, encrypt the database, back it up, check a backup with only the recovery key, and restore. Converting compares every table with the original and keeps the original file
+- Tests for encryption, backup and restore on made-up mail (`npm run test:unit`)
+
 ### Fixed
 
 - Deleting, archiving, moving, marking spam, or changing read status (single or bulk) now immediately refreshes sidebar folder unread counts and reloads the current message page so counts, total pages, and the visible list stay accurate instead of going blank or stale
@@ -32,6 +38,7 @@
 - ESLint ignores `.claude/` so agent worktrees under `.claude/worktrees/` are no longer linted as duplicate copies of the source
 - `.husky/pre-commit` synced with the shared build-policy template
 - `.husky/pre-commit`, `.github/dependabot.yml`, and dependency check scripts in `package.json` synced with the shared build-policy templates
+- `better-sqlite3` replaced by `better-sqlite3-multiple-ciphers` 13.2.0, the same library with SQLCipher support
 
 ## [0.4.5] - 2026-10-16
 
