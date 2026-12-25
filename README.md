@@ -42,14 +42,17 @@ src/
 │   │   ├── folders.ts        # Folder listing + per-folder sync
 │   │   └── messages.ts       # Message list, read, update, delete, search, send, settings
 │   └── utils/
+│       ├── apiAuth.ts        # Access token and per-item link signatures
 │       └── buildCheck.ts     # Stale build detection
 ├── client/
 │   ├── main.tsx              # React entry point
 │   ├── App.tsx               # Main app shell + state management
 │   ├── hooks/
 │   │   ├── api.ts            # Typed API client
+│   │   ├── auth.ts           # Token storage and unlock
 │   │   └── utils.ts          # Date formatting, avatar colors, folder sorting
 │   ├── components/
+│   │   ├── AuthGate.tsx      # Unlock screen
 │   │   ├── Sidebar.tsx       # Folder nav, unified inbox, account switcher, theme toggle
 │   │   ├── MessageList.tsx   # Scrollable message list with search and pagination
 │   │   ├── MessageView.tsx   # Email reader with HTML/text/headers/source views
@@ -63,7 +66,7 @@ src/
 
 ### 1. Install dependencies
 
-The project pins Node 24.20.0 in `.nvmrc`. Run `nvm use` first if you use nvm.
+The project pins Node 24.24.0 in `.nvmrc`. Run `nvm use` first if you use nvm.
 
 ```bash
 npm install
@@ -114,7 +117,18 @@ npm run pm2:stop
 
 The production server serves both the API and the static React build on port 3200.
 
-> **Local-only server:** The server binds to `127.0.0.1` by default, so it is reachable only from this machine at `http://localhost:3200` or `http://127.0.0.1:3200`. Requests with any other `Host` header are refused with 403, and state-changing requests from other websites are refused. Change `HOST` only if you understand the exposure.
+> **Local-only server:** The server binds to `127.0.0.1` by default, so it is reachable only from this machine at `http://127.0.0.1:3200`. Use that address rather than `localhost`, which can resolve to an IPv6 address this server does not listen on. Requests with any other `Host` header are refused with 403, and state-changing requests from other websites are refused. Change `HOST` only if you understand the exposure.
+
+### 6. Unlock the app
+
+Every API request except `/api/health` needs a per-install access token. The server creates it on first start as `api-token` in `DATA_DIR`, readable only by your user account.
+
+1. Run `npm run token:copy` to copy the token to the clipboard (macOS; on other systems it prints the file's path).
+2. Open the app and paste the token into the unlock screen.
+
+Each browser remembers the token, and `localhost` and `127.0.0.1` count as separate sites. Other local tools send it as `Authorization: Bearer <token>`. To replace it, delete the file and restart the server.
+
+> **Limit:** The token stops websites, other user accounts, and programs that can reach the port but not your files. It does not stop malware running as your own user.
 
 ## Adding an account
 

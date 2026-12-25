@@ -89,12 +89,14 @@ export default function MessageView({
         ALLOW_DATA_ATTR: false,
       });
       const isDark = theme === 'dark';
-      const withCid = message.id
-        ? clean.replace(
-            /src=["']cid:([^"']+)["']/gi,
-            (_match, cid) => `src="${api.messages.cidUrl(message.id, cid)}"`,
-          )
-        : clean;
+      // Rewritten through the DOM: replacing text after sanitizing could turn a crafted
+      // attribute value back into live markup.
+      const doc = new DOMParser().parseFromString(clean, 'text/html');
+      doc.querySelectorAll('img[src]').forEach((img) => {
+        const cid = /^cid:(.+)$/i.exec(img.getAttribute('src') || '')?.[1];
+        if (cid) img.setAttribute('src', api.messages.cidUrl(message.id, cid));
+      });
+      const withCid = doc.body.innerHTML;
       const heightScript = `<script>
         function reportHeight(){parent.postMessage({type:'iframe-height',height:document.body.scrollHeight},'*')}
         document.addEventListener('DOMContentLoaded',function(){reportHeight();setTimeout(reportHeight,50)});

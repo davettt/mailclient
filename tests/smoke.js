@@ -10,11 +10,17 @@
 const FAKE_ID = '00000000-0000-0000-0000-000000000000';
 const results = { passed: 0, failed: 0, errors: [] };
 
+let authToken = '';
+
 async function check(base, method, path, opts = {}) {
   const label = opts.description || `${method} ${path}`;
-  const fetchOpts = { method, signal: AbortSignal.timeout(10000) };
+  const fetchOpts = {
+    method,
+    signal: AbortSignal.timeout(10000),
+    headers: { authorization: `Bearer ${authToken}` },
+  };
   if (opts.body !== undefined) {
-    fetchOpts.headers = { 'Content-Type': 'application/json' };
+    fetchOpts.headers['Content-Type'] = 'application/json';
     fetchOpts.body = JSON.stringify(opts.body);
   }
   try {
@@ -34,7 +40,8 @@ async function check(base, method, path, opts = {}) {
   }
 }
 
-module.exports = async function run(port) {
+module.exports = async function run(port, _dataDir, token) {
+  authToken = token;
   const B = `http://127.0.0.1:${port}`;
   results.passed = 0;
   results.failed = 0;

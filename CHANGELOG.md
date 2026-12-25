@@ -8,14 +8,24 @@
 - Folder, account, and unified message list endpoints now clamp out-of-range page numbers back to the last valid page after deletions, and moving messages recalculates both source and target folder counts
 - Attachment downloads no longer fail when filenames contain Unicode characters (such as the narrow no-break space in macOS screenshot names); `Content-Disposition` now sends a sanitized ASCII fallback alongside an RFC 5987 UTF-8 `filename*` parameter
 - Top toolbar icon buttons in the message view, message list header, and compose header now display instant hover tooltips and hover feedback
+- Images embedded in an email now load in the HTML view; the default `Cross-Origin-Resource-Policy` header was blocking them inside the sandboxed frame
 - Date and time formatting in the message list and message header now uses the browser's locale instead of a hardcoded `en-US` locale
 
 ### Security
 
 - Node.js runtime pin in `.nvmrc` moved from 24.20.0 to 24.22.1 to pick up the upstream Node.js security release
-- Node.js runtime pin in `.nvmrc` updated from 24.22.1 to 24.22.3
+- Node.js runtime pin in `.nvmrc` updated from 24.22.1 to 24.24.0
 - Upgraded `zod` from v3 to v4 (`4.6.7`) and migrated account email validation to `z.email()` to resolve upstream advisory `GHSA-mrhx-c7xc-m3w5`
 - Refreshed dependencies within allowed semver ranges (`dompurify` 3.5.1, `nodemailer` 10.6.4, `mailparser` 3.15.2, `body-parser` 1.20.9, `qs` 6.16.2, `@tiptap/*` 3.35.2, `html-validate` 11.27.0, `prettier` 3.10.2, `eslint-plugin-security` 4.2.1, `@types/react` 18.3.32)
+- Every `/api` request except `/api/health` requires a per-install access token, sent as a Bearer header. The server creates it on first start as `api-token` in the data directory, readable by the owner only. The token does not protect against software running as the same user, which can read the token file
+- The web app shows a token prompt until the token is pasted once per browser; new `npm run token:copy` script copies it to the clipboard
+- Inline images and attachment downloads use a signature valid for that one item only, since those links cannot send the token
+- `mail.db` and its `-wal` and `-shm` files are set to owner-only permissions (0600) at startup
+- `domutils` under `htmlparser2` is overridden to 4.1.2 for `GHSA-42h4-gpjh-8xhf` and `GHSA-67qx-9g9r-35qr`, because `mailparser` still pins an `htmlparser2` that asks for the affected version. Remove the override once `mailparser` updates
+- Images and attachments from emails are served with a sandboxing Content-Security-Policy, so scripts inside a file such as an SVG cannot run when it is opened directly
+- Inline image links in emails are rewritten through the DOM after sanitizing instead of by text replacement
+- README uses `127.0.0.1` rather than `localhost` for the app address
+- Tests cover missing and wrong tokens, item signatures and file permissions
 
 ### Changed
 

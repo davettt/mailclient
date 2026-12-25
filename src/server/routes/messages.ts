@@ -4,6 +4,7 @@ import { simpleParser } from 'mailparser';
 import db, { AccountRow, AttachmentRow, FolderRow, MessageRow } from '../db/database';
 import { imapService, extractReplyTo } from '../services/imap';
 import { smtpService } from '../services/smtp';
+import { mediaKey } from '../utils/apiAuth';
 import { scoreSpam, SIGNAL_LABELS } from '../utils/spamCheck';
 
 const router = Router();
@@ -375,7 +376,12 @@ function buildContentDisposition(rawFilename: string, inline: boolean): string {
 }
 
 // Attachment endpoints (must be before /:id catch-all)
+// Files from emails are untrusted. An SVG opened in its own tab would otherwise run its
+// scripts in the app's origin, where the API token is stored.
+const UNTRUSTED_FILE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
 router.get('/attachment/:attachmentId', (req: Request, res: Response) => {
+  res.set('Content-Security-Policy', UNTRUSTED_FILE_CSP);
   const att = db.prepare('SELECT * FROM attachments WHERE id = ?').get(req.params.attachmentId) as
     AttachmentRow | undefined;
 
@@ -422,12 +428,13 @@ router.get('/:id/attachments', async (req: Request, res: Response) => {
     .prepare(
       'SELECT id, filename, content_type, size, content_id FROM attachments WHERE message_id = ?',
     )
-    .all(message.id);
+    .all(message.id) as { id: string }[];
 
-  res.json({ attachments });
+  res.json({ attachments: attachments.map((a) => ({ ...a, key: mediaKey('attachment', a.id) })) });
 });
 
 router.get('/:id/cid/:cid', (req: Request, res: Response) => {
+  res.set('Content-Security-Policy', UNTRUSTED_FILE_CSP);
   const att = db
     .prepare(
       'SELECT content, content_type FROM attachments WHERE message_id = ? AND content_id = ?',
@@ -448,6 +455,9 @@ router.get('/:id/cid/:cid', (req: Request, res: Response) => {
   res.set('Content-Type', ct);
   res.set('X-Content-Type-Options', 'nosniff');
   res.set('Cache-Control', 'private, max-age=86400');
+  // The sandboxed email iframe has an opaque origin, so helmet's same-origin default
+  // blocks these images. The URL still needs this message's media key.
+  res.set('Cross-Origin-Resource-Policy', 'cross-origin');
   res.end(att.content);
 });
 
@@ -546,6 +556,7 @@ router.get('/:id', async (req: Request, res: Response) => {
   const spamSignals = JSON.parse(message.spam_signals || '[]') as string[];
   res.json({
     ...message,
+    cid_key: mediaKey('cid', message.id),
     thread_count: threadInfo.thread_count,
     spam_signals: spamSignals,
     spam_labels: spamSignals.map((s) => SIGNAL_LABELS[s]).filter(Boolean),

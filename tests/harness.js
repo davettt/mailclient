@@ -5,7 +5,7 @@
  * suite runs on a bare CI runner with nothing already listening and never
  * touches ~/.mailclient-data. Usage: node tests/harness.js [smoke|integration]
  */
-const { mkdtempSync, rmSync } = require('fs');
+const { mkdtempSync, readFileSync, rmSync } = require('fs');
 const { join } = require('path');
 const { tmpdir } = require('os');
 const { spawn } = require('child_process');
@@ -54,7 +54,8 @@ async function run() {
     // load something unintended.
     const mode = process.argv[2] || 'smoke';
     const runTests = mode === 'integration' ? require('./integration.js') : require('./smoke.js');
-    exitCode = await runTests(TEST_PORT, dataDir);
+    const token = readFileSync(join(dataDir, 'api-token'), 'utf8');
+    exitCode = await runTests(TEST_PORT, dataDir, token);
   } catch (err) {
     console.error(`Harness failed: ${err.message}`);
     if (serverLog) console.error(`--- server output ---\n${serverLog}`);

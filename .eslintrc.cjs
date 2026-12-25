@@ -26,7 +26,7 @@ module.exports = {
     {
       // Test harness runs on plain Node in a CommonJS package, so require() is
       // the only module syntax available to it.
-      files: ['tests/**/*.js'],
+      files: ['tests/**/*.js', 'scripts/**/*.js'],
       parserOptions: { sourceType: 'script' },
       rules: { '@typescript-eslint/no-var-requires': 'off' },
     },

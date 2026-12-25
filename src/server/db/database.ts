@@ -14,6 +14,11 @@ const dbPath = path.join(DATA_DIR, 'mail.db');
 const db: DatabaseType = new Database(dbPath);
 
 db.pragma('journal_mode = WAL');
+// Mail is readable by this user account only. SQLite gives new -wal and -shm files the
+// same mode as the database, but files from an earlier run keep their old one.
+for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+  if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+}
 db.pragma('foreign_keys = ON');
 db.pragma('synchronous = NORMAL');
 

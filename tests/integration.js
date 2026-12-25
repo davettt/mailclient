@@ -6,6 +6,7 @@
  */
 const http = require('http');
 const assert = require('assert');
+const fs = require('fs');
 const path = require('path');
 const Database = require('better-sqlite3');
 
@@ -26,7 +27,13 @@ function rawGet(port, urlPath, host) {
   });
 }
 
-module.exports = async function run(port, dataDir) {
+module.exports = async function run(port, dataDir, token) {
+  // Shadows fetch: the app always sends the token. Token tests use globalThis.fetch.
+  const fetch = (url, opts = {}) =>
+    globalThis.fetch(url, {
+      ...opts,
+      headers: { authorization: `Bearer ${token}`, ...opts.headers },
+    });
   const base = `http://127.0.0.1:${port}`;
   let passed = 0;
   let failed = 0;
@@ -147,6 +154,57 @@ module.exports = async function run(port, dataDir) {
       dispSpecial.includes(`filename="r_sum_ 'final'evil.pdf"`),
       `control chars, slashes, quotes sanitized: ${dispSpecial}`,
     );
+  });
+
+  await test('refuses API requests without a valid token', async () => {
+    const bare = globalThis.fetch;
+    const paths = ['/api/accounts', '/API/accounts', '/api/messages/unified', '/api/nonexistent'];
+    for (const p of paths) assert.strictEqual((await bare(base + p)).status, 401, p);
+    for (const authorization of ['Bearer ', 'Bearer wrong', token, `Bearer ${token}0`]) {
+      const res = await bare(`${base}/api/accounts`, { headers: { authorization } });
+      assert.strictEqual(res.status, 401);
+    }
+    const send = await bare(`${base}/api/messages/send`, { method: 'POST' });
+    assert.strictEqual(send.status, 401, 'send');
+    assert.strictEqual((await bare(`${base}/api/health`)).status, 200, 'health stays open');
+    assert.strictEqual((await fetch(`${base}/api/accounts`)).status, 200, 'token accepted');
+  });
+
+  await test('media keys open only the item they were issued for', async () => {
+    const bare = globalThis.fetch;
+    const { attachments } = await (await fetch(`${base}/api/messages/msg-1/attachments`)).json();
+    const [a, b] = attachments;
+    const url = (id, key) => `${base}/api/messages/attachment/${id}?key=${key}`;
+    assert.strictEqual((await bare(url(a.id, a.key))).status, 200, 'own key');
+    assert.strictEqual((await bare(url(b.id, a.key))).status, 401, 'key for another item');
+    assert.strictEqual((await bare(url(a.id, ''))).status, 401, 'empty key');
+    const { cid_key: key } = await (await fetch(`${base}/api/messages/msg-1`)).json();
+    const cid = `${base}/api/messages/msg-1/cid/x%40y?key=${key}`;
+    assert.strictEqual((await bare(cid)).status, 404, 'cid key passes auth, no such image');
+    const db = new Database(path.join(dataDir, 'mail.db'));
+    db.prepare("UPDATE attachments SET content_id = 'x@y' WHERE id = 'att-mac'").run();
+    db.close();
+    const image = await bare(cid);
+    assert.strictEqual(image.status, 200, 'inline image');
+    assert.strictEqual(image.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    for (const file of [
+      image,
+      await bare(url(a.id, a.key)),
+      await bare(`${url(a.id, a.key)}&inline=1`),
+    ]) {
+      const csp = file.headers.get('content-security-policy');
+      assert.match(csp, /default-src 'none'.*sandbox/, 'email files cannot run scripts');
+      assert.doesNotMatch(csp, /script-src/);
+    }
+    assert.strictEqual((await bare(`${base}/api/messages/msg-1?key=${key}`)).status, 401);
+    const del = await bare(url(a.id, a.key), { method: 'DELETE' });
+    assert.strictEqual(del.status, 401, 'keys are read-only');
+  });
+
+  await test('token and database files are owner-only', async () => {
+    for (const f of ['api-token', 'mail.db', 'mail.db-wal', 'mail.db-shm']) {
+      assert.strictEqual(fs.statSync(path.join(dataDir, f)).mode & 0o777, 0o600, f);
+    }
   });
 
   await test('updates trash folder counts and clamps pagination after deleting messages', async () => {

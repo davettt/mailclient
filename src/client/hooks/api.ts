@@ -1,14 +1,21 @@
+import { AUTH_REQUIRED_EVENT, authHeaders, markServed } from './auth';
+
 const BASE = '/api';
+
+// Signatures from the server for URLs the browser loads without our headers.
+const mediaKeys = new Map<string, string>();
 
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
     ...opts,
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
   });
+  if (res.status === 401) window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     throw new Error(err.error || 'Request failed');
   }
+  markServed();
   return res.json();
 }
 
@@ -67,6 +74,7 @@ export interface Message {
   folder_type?: string;
   account_name?: string;
   account_email?: string;
+  cid_key?: string;
 }
 
 export interface Attachment {
@@ -75,6 +83,7 @@ export interface Attachment {
   content_type: string | null;
   size: number;
   content_id: string | null;
+  key: string;
 }
 
 export interface MessageList {
@@ -135,7 +144,11 @@ export const api = {
       ),
     unified: (page = 1, filter?: string) =>
       request<MessageList>(`/messages/unified?page=${page}${filter ? `&filter=${filter}` : ''}`),
-    get: (id: string) => request<Message>(`/messages/${id}`),
+    get: async (id: string) => {
+      const message = await request<Message>(`/messages/${id}`);
+      if (message.cid_key) mediaKeys.set(id, message.cid_key);
+      return message;
+    },
     getHeaders: (id: string) =>
       request<{ headers: string | null; source: string | null }>(`/messages/${id}/headers`),
     update: (id: string, data: { is_read?: boolean; is_starred?: boolean }) =>
@@ -163,11 +176,17 @@ export const api = {
       request<{ deleted: number }>(`/messages/trash/${accountId}`, { method: 'DELETE' }),
     emptySpam: (accountId: string) =>
       request<{ deleted: number }>(`/messages/spam/${accountId}`, { method: 'DELETE' }),
-    getAttachments: (messageId: string) =>
-      request<{ attachments: Attachment[] }>(`/messages/${messageId}/attachments`),
-    attachmentUrl: (attachmentId: string) => `${BASE}/messages/attachment/${attachmentId}`,
+    getAttachments: async (messageId: string) => {
+      const data = await request<{ attachments: Attachment[] }>(
+        `/messages/${messageId}/attachments`,
+      );
+      data.attachments.forEach((a) => mediaKeys.set(a.id, a.key));
+      return data;
+    },
+    attachmentUrl: (attachmentId: string) =>
+      `${BASE}/messages/attachment/${attachmentId}?key=${mediaKeys.get(attachmentId) ?? ''}`,
     cidUrl: (messageId: string, cid: string) =>
-      `${BASE}/messages/${messageId}/cid/${encodeURIComponent(cid)}`,
+      `${BASE}/messages/${messageId}/cid/${encodeURIComponent(cid)}?key=${mediaKeys.get(messageId) ?? ''}`,
     getThread: (threadId: string) =>
       request<{ messages: Message[] }>(`/messages/thread/${threadId}`),
     contacts: (q?: string) =>

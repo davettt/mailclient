@@ -7,6 +7,7 @@ import accountRoutes from './routes/accounts';
 import folderRoutes from './routes/folders';
 import messageRoutes from './routes/messages';
 import { imapService } from './services/imap';
+import { requireApiToken } from './utils/apiAuth';
 import { checkBuildStale } from './utils/buildCheck';
 
 if (!process.env.ENCRYPTION_KEY) {
@@ -24,8 +25,7 @@ if (keyBuf.length !== 32) {
 const app = express();
 const PORT = parseInt(process.env.PORT || '3200');
 
-// Network exposure guards (project-standards § Network Exposure). The API has no
-// authentication, so the only client must be the app's own window.
+// Network exposure guards (project-standards § Network Exposure).
 const HOST = process.env.HOST || '127.0.0.1';
 const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
 const allowedOrigins = new Set([`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`]);
@@ -98,15 +98,19 @@ app.use((req, res, next) => {
   next();
 });
 
+app.get('/api/health', (_req, res) => {
+  res.json({ status: 'ok', timestamp: Date.now() });
+});
+
+// 5. Per-install token on everything else under /api: the guards above stop websites,
+// but any other local program could still call the API. Checked before the body is parsed.
+app.use('/api', requireApiToken);
+
 app.use(express.json({ limit: '50mb' }));
 
 app.use('/api/accounts', accountRoutes);
 app.use('/api/folders', folderRoutes);
 app.use('/api/messages', messageRoutes);
-
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: Date.now() });
-});
 
 app.get('/api/build-status', (_req, res) => {
   res.json(checkBuildStale());
@@ -138,7 +142,7 @@ process.on('SIGINT', async () => {
 });
 
 // 2. Bind to loopback only: without a host Node listens on every interface and the
-// unauthenticated API is reachable by anyone on the same network.
+// API is reachable by anyone on the same network.
 app.listen(PORT, HOST, () => {
   console.log(`Mail server running on http://${HOST}:${PORT}`);
 });
