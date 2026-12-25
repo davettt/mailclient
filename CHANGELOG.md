@@ -30,6 +30,7 @@
 - Folders are treated as Drafts, Trash, Spam, Sent or Archive only by the server's own flag or their whole name, so a folder such as "Draft contracts" is an ordinary folder
 - Opening, flagging, moving or deleting an email stops with an error if the server has renumbered the folder since the last sync, instead of possibly acting on a different email
 - Keyboard shortcuts no longer act on the email behind the Trusted Senders dialog
+- The account list shows each full address, wrapping instead of cutting off its ending, with a different colour per account
 
 ### Security
 
@@ -46,6 +47,7 @@
 - Inline image links in emails are rewritten through the DOM after sanitizing instead of by text replacement
 - README uses `127.0.0.1` rather than `localhost` for the app address
 - Tests cover missing and wrong tokens, item signatures and file permissions
+- Dependencies refreshed within their allowed ranges, including the email parser, mail sender, HTML sanitiser and security headers packages
 
 ### Changed
 

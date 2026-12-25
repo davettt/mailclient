@@ -62,6 +62,11 @@ export function avatarColor(str: string): string {
   return COLORS[Math.abs(hash) % COLORS.length];
 }
 
+/** Colours by position, so no two of the first ten accounts share one. */
+export function accountColor(index: number): string {
+  return COLORS[Math.max(index, 0) % COLORS.length];
+}
+
 export function parseAddresses(json: string): { name: string; address: string }[] {
   try {
     return JSON.parse(json);
@@ -119,10 +124,6 @@ export function sortFolders<T extends { type: string; name: string }>(folders: T
 
 export function accountInitial(type: string): string {
   return type === 'gmail' ? 'G' : 'I';
-}
-
-export function accountColor(type: string): string {
-  return type === 'gmail' ? '#EA4335' : 'var(--accent)';
 }
 
 export function accountBgColor(type: string): string {

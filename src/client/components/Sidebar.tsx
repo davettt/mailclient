@@ -1,6 +1,6 @@
 import React from 'react';
 import { Account, Folder } from '../hooks/api';
-import { sortFolders, folderIcon } from '../hooks/utils';
+import { accountColor, sortFolders, folderIcon } from '../hooks/utils';
 import type { Theme, ThemeSetting } from '../App';
 
 interface SidebarProps {
@@ -575,88 +575,86 @@ export default function Sidebar({
                   width: 28,
                   height: 28,
                   borderRadius: 'var(--radius-sm)',
-                  background: 'var(--accent-dim)',
+                  background: accountColor(accounts.findIndex((a) => a.id === acc.id)),
+                  flexShrink: 0,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   fontSize: 13,
                   fontWeight: 600,
-                  color: 'var(--accent)',
+                  color: '#fff',
                 }}
               >
                 {acc.name[0]?.toUpperCase() || '?'}
               </div>
-              <div style={{ overflow: 'hidden', flex: 1 }}>
-                <div
-                  style={{
-                    fontWeight: 500,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
-                  {acc.name}
-                </div>
-                <div
-                  style={{
-                    color: 'var(--text-tertiary)',
-                    fontSize: 11,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                  }}
-                >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                {/* The address wraps rather than being cut: its ending can be all that differs. */}
+                <div style={{ fontWeight: 500, lineHeight: 1.3, overflowWrap: 'anywhere' }}>
                   {acc.email}
                 </div>
+                <div style={{ display: 'flex', alignItems: 'center' }}>
+                  <span
+                    style={{
+                      flex: 1,
+                      color: 'var(--text-tertiary)',
+                      fontSize: 11,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {acc.name}
+                  </span>
+                  <span
+                    className={`account-action${isDefault ? ' is-default' : ''}`}
+                    title={isDefault ? 'Remove as default' : 'Set as default'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSetDefault(acc);
+                    }}
+                    style={{
+                      fontSize: 12,
+                      color: isDefault ? 'var(--accent)' : 'var(--text-tertiary)',
+                      cursor: 'pointer',
+                      padding: '2px 4px',
+                      borderRadius: 'var(--radius-sm)',
+                      display: 'flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill={isDefault ? 'currentColor' : 'none'}
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
+                    </svg>
+                  </span>
+                  <span
+                    className="account-action"
+                    title="Remove account"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteAccount(acc);
+                    }}
+                    style={{
+                      fontSize: 14,
+                      cursor: 'pointer',
+                      padding: '2px 4px',
+                      borderRadius: 'var(--radius-sm)',
+                    }}
+                    onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--red)')}
+                    onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-tertiary)')}
+                  >
+                    ✕
+                  </span>
+                </div>
               </div>
-              <span
-                className={`account-action${isDefault ? ' is-default' : ''}`}
-                title={isDefault ? 'Remove as default' : 'Set as default'}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onSetDefault(acc);
-                }}
-                style={{
-                  fontSize: 12,
-                  color: isDefault ? 'var(--accent)' : 'var(--text-tertiary)',
-                  cursor: 'pointer',
-                  padding: '2px 4px',
-                  borderRadius: 'var(--radius-sm)',
-                  display: 'flex',
-                  alignItems: 'center',
-                }}
-              >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill={isDefault ? 'currentColor' : 'none'}
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-                </svg>
-              </span>
-              <span
-                className="account-action"
-                title="Remove account"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onDeleteAccount(acc);
-                }}
-                style={{
-                  fontSize: 14,
-                  cursor: 'pointer',
-                  padding: '2px 4px',
-                  borderRadius: 'var(--radius-sm)',
-                }}
-                onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--red)')}
-                onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-tertiary)')}
-              >
-                ✕
-              </span>
             </button>
           );
         })}
